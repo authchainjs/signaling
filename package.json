@@ -1,40 +1,31 @@
 {
-    "name": "authchainjs-signaling",
-    "description": "WebRTC WebSocket Signaling Server",
-    "version": "0.1.0",
-    "main": "index.js",
-    "scripts": {
-        "start": "node index.js"
-    },
-    "author": {
-        "name": "Lauro Moraes",
-        "email": "subversivo58@gmail.com",
-        "url": "https://github.com/subversivo58"
-    },
-    "repository": {
-        "type": "git",
-        "url": "git+https://github.com/authchainjs/signaling.git"
-    },
-    "keywords": [
-        "authchainjs",
-        "signaling",
-        "crypto",
-        "socket"
-    ],
-    "dependencies": {
-        "node-cmake": "^2.5.1",
-        "jsonwebtoken": "^8.3.0",
-        "node-webcrypto-ossl": "^1.0.38",
-        "uws": "10.148.1",
-        "wrtc": "^0.2.0"
-    },
-    "license": "MIT",
-    "bugs": {
-        "url": "https://github.com/authchainjs/signaling/issues"
-    },
-    "engines": {
-        "node": "10.x",
-        "npm": "6.x"
-    },
-    "private": true
+  "name": "authchainjs-signaling",
+  "private": true,
+  "version": "0.1.0",
+  "description": "WebRTC WebSocket Signaling Server",
+  "type": "commonjs",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node index.js",
+    "test": "node --test test/e2e.test.js test/security.test.js",
+    "build": "node --check index.js && node --check lib/index.js && node --check lib/zip/index.js",
+    "lint": "node --check index.js && node --check public/authchain-client.js && node --check portal/sdk/authchain.js && node --check portal/wallet-store.js && node --check lib/index.js && node --check lib/zip/index.js && node --check lib/authchallenge/index.js && node --check lib/blockchain/index.js && node --check lib/blockstore/index.js && node --check lib/connectionguard/index.js && node --check lib/credential/index.js && node --check lib/federation/index.js && node --check lib/nodewebrtc/index.js && node --check lib/sha256/index.js && node --check lib/store/index.js && node --check lib/tokenaccess/index.js && node --check lib/utils/index.js && node --check lib/webcrypto/index.js"
+  },
+  "keywords": [
+    "authchainjs",
+    "signaling",
+    "crypto",
+    "socket"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@roamhq/wrtc": "^0.10.0",
+    "dotenv": "^17.2.3",
+    "jsonwebtoken": "^9.0.3",
+    "ws": "^8.23.1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
 }

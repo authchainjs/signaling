@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Downloads — Pacotes Separados AuthChainJS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root { --bg: #f8fafc; --surface: #ffffff; --border: #e2e8f0; --text: #0f172a; --muted: #475569; --accent: #2563eb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font-family: 'Plus Jakarta Sans', system-ui, sans-serif; line-height: 1.55; }
+    header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 24px; height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+    .brand { font-size: 18px; font-weight: 700; color: var(--text); text-decoration: none; white-space: nowrap; }
+    nav { display: flex; gap: 20px; }
+    nav a { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 500; white-space: nowrap; }
+    main { max-width: 960px; margin: 0 auto; padding: 32px 24px 64px; }
+    h1 { margin: 0 0 6px 0; font-size: 28px; letter-spacing: -0.02em; }
+    .sub { margin: 0 0 28px 0; color: var(--muted); font-size: 15px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    @media (max-width: 740px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; }
+    .card h2 { margin: 0 0 6px 0; font-size: 18px; }
+    .meta { font-size: 13px; color: var(--muted); font-family: 'JetBrains Mono', monospace; margin-bottom: 8px; }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 8px 16px; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 600; font-size: 13px; white-space: nowrap; align-self: flex-start; }
+    .btn:hover { background: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="/downloads" class="brand">AuthChainJS Pacotes</a>
+    <nav>
+      <a href="/portal/">Abrir Portal (Carteira)</a>
+      <a href="/portal/chat.html">Mensageiro P2P</a>
+      <a href="/examples/site-b/">Exemplo Site B (MPA)</a>
+      <a href="/examples/plugaddin/">Exemplo PlugAddin</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Download dos Pacotes Separados (.zip)</h1>
+    <p class="sub">Cada componente está empacotado individualmente para subir direto no respectivo repositório (VPS/Node ou GitHub Pages).</p>
+
+    <div class="grid">
+      <div class="card">
+        <div>
+          <div class="meta">authchainjs-portal.zip · GitHub Pages</div>
+          <h2>1. Portal & Carteira (authchainjs.github.io)</h2>
+          <p>Contém <span style="font-family:monospace;">index.html</span> (Carteira, Perfil, Contatos, Plugins, Rede), <span style="font-family:monospace;">auth.html</span> (Popup Login/Onboarding/Assinatura), <span style="font-family:monospace;">chat.html</span> (Mensageiro P2P E2EE) e <span style="font-family:monospace;">sdk/authchain.js</span>.</p>
+        </div>
+        <a class="btn" href="/downloads/authchainjs-portal.zip">Baixar authchainjs-portal.zip</a>
+      </div>
+
+      <div class="card">
+        <div>
+          <div class="meta">signaling-server.zip · Node.js 20+</div>
+          <h2>2. Servidor Signaling & Federação</h2>
+          <p>Servidor completo (<span style="font-family:monospace;">index.js</span>, <span style="font-family:monospace;">lib/</span>, <span style="font-family:monospace;">test/</span>, <span style="font-family:monospace;">.env.example</span>) com ledger 258 bytes, PoW anti-spam, federação P2P, presença opcional e roteamento WebRTC.</p>
+        </div>
+        <a class="btn" href="/downloads/signaling-server.zip">Baixar signaling-server.zip</a>
+      </div>
+
+      <div class="card">
+        <div>
+          <div class="meta">site-b-example.zip · GitHub Pages MPA</div>
+          <h2>3. Exemplo Site B (subversivo58.github.io)</h2>
+          <p>Blog estático Multi-Page (<span style="font-family:monospace;">index.html</span> e <span style="font-family:monospace;">post.html</span>) com botão customizado, cardzinho do usuário em Shadow DOM e comentários assinados com ECDSA.</p>
+        </div>
+        <a class="btn" href="/downloads/site-b-example.zip">Baixar site-b-example.zip</a>
+      </div>
+
+      <div class="card">
+        <div>
+          <div class="meta">plugaddin-example.zip · GitHub Pages</div>
+          <h2>4. Exemplo PlugAddin (plugaddin.github.io)</h2>
+          <p>Exemplo mínimo demonstrando como um sistema de plugins externo solicita vínculo no array <span style="font-family:monospace;">wallet.plugins[]</span> da carteira e lê escopos no login.</p>
+        </div>
+        <a class="btn" href="/downloads/plugaddin-example.zip">Baixar plugaddin-example.zip</a>
+      </div>
+      <div class="card" style="grid-column: 1 / -1; border-color: #93c5fd; background: #eff6ff;">
+        <div>
+          <div class="meta">authchainjs-full-project.zip · Projeto Completo Atualizado</div>
+          <h2>Projeto Inteiro (Signaling + Segurança + Portal + SDK + Exemplos + Testes)</h2>
+          <p>Contém toda a estrutura completa do projeto com as correções recentes de autenticação mútua entre Nodes, ConnectionGuard, testes E2E e de segurança (<span style="font-family:monospace;">index.js</span>, <span style="font-family:monospace;">lib/</span>, <span style="font-family:monospace;">portal/</span>, <span style="font-family:monospace;">public/</span>, <span style="font-family:monospace;">examples/</span>, <span style="font-family:monospace;">test/</span>).</p>
+        </div>
+        <a class="btn" href="/downloads/authchainjs-full-project.zip">Baixar authchainjs-full-project.zip</a>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autorizar com AuthChainJS</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    body { padding: 16px; background: var(--bg); }
+    .popup-wrap { max-width: 430px; margin: 0 auto; }
+    .scope-item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .scope-item:last-child { border-bottom: none; }
+  </style>
+</head>
+<body>
+  <div class="popup-wrap">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+      <strong style="font-size:17px;">AuthChainJS</strong>
+      <span class="meta-line mono" id="originBadge"></span>
+    </div>
+
+    <div id="popupNotice" class="notice hidden"></div>
+
+    <!-- ONBOARDING: PRIMEIRA VISITA SEM CARTEIRA -->
+    <section id="viewOnboard" class="panel hidden">
+      <div class="panel-header">
+        <h1 class="panel-title">Criar Identidade Rápida</h1>
+        <span class="meta-line">1ª visita</span>
+      </div>
+      <p class="meta-line" style="margin-top:0;">Você ainda não tem uma carteira AuthChainJS neste navegador. Crie agora ou importe seu backup para continuar.</p>
+      <div class="field">
+        <label for="obNickname">Seu apelido (Nickname)</label>
+        <input id="obNickname" type="text" placeholder="Ex.: Visitante" />
+      </div>
+      <div class="field">
+        <label for="obPassphrase">Crie uma senha (PBKDF2 + Salt)</label>
+        <input id="obPassphrase" type="password" placeholder="Senha para proteger sua chave local" />
+      </div>
+      <div class="field">
+        <label for="obNode">Nó AuthChainJS</label>
+        <input id="obNode" type="url" />
+      </div>
+      <div class="btn-row" style="margin-bottom:12px;">
+        <button type="button" id="btnOnboardCreate" class="btn btn-primary" style="flex:1;">Criar Carteira e Continuar</button>
+      </div>
+      <div class="field" style="margin-bottom:0;">
+        <label for="obImportFile">Ou importar Backup JSON existente</label>
+        <input id="obImportFile" type="file" accept="application/json,.json" />
+      </div>
+    </section>
+
+    <!-- LOGIN / SCOPES -->
+    <section id="viewLogin" class="panel hidden">
+      <div class="panel-header">
+        <h1 class="panel-title">Confirmar Identidade</h1>
+        <span class="meta-line mono" id="loginBlockMeta"></span>
+      </div>
+      <p style="margin-top:0;font-size:14px;">O site <strong id="loginTargetSite"></strong> solicita autenticação com sua carteira <strong id="loginNickView"></strong>.</p>
+      <div class="field">
+        <label>Dados autorizados para compartilhar neste site:</label>
+        <div id="scopesChecklist"></div>
+      </div>
+      <div class="field">
+        <label for="loginPassphrase">Digite sua passphrase para assinar o desafio</label>
+        <input id="loginPassphrase" type="password" placeholder="Sua senha da carteira" />
+      </div>
+      <div class="btn-row">
+        <button type="button" id="btnCancelLogin" class="btn">Cancelar</button>
+        <button type="button" id="btnApproveLogin" class="btn btn-primary" style="flex:1;">Autorizar e Entrar</button>
+      </div>
+    </section>
+
+    <!-- SIGN ACTION (COMENTÁRIOS, ETC.) -->
+    <section id="viewSign" class="panel hidden">
+      <div class="panel-header">
+        <h1 class="panel-title">Assinar Ação</h1>
+        <span class="meta-line">ECDSA P-256</span>
+      </div>
+      <p style="margin-top:0;font-size:14px;" id="signReasonText"></p>
+      <div class="field">
+        <label>Conteúdo que será assinado:</label>
+        <pre class="code-box" id="signPayloadPreview"></pre>
+      </div>
+      <div class="field">
+        <label for="signPassphrase">Passphrase da carteira</label>
+        <input id="signPassphrase" type="password" placeholder="Digite sua senha para assinar" />
+      </div>
+      <div class="btn-row">
+        <button type="button" id="btnCancelSign" class="btn">Cancelar</button>
+        <button type="button" id="btnApproveSign" class="btn btn-primary" style="flex:1;">Assinar Ação</button>
+      </div>
+    </section>
+
+    <!-- PLUGIN LINK (plugaddin.github.io) -->
+    <section id="viewPlugin" class="panel hidden">
+      <div class="panel-header">
+        <h1 class="panel-title">Vincular Plugin à Carteira</h1>
+        <span class="meta-line">plugins[]</span>
+      </div>
+      <p style="margin-top:0;font-size:14px;">O site solicita adicionar ou atualizar este plugin na sua carteira local:</p>
+      <pre class="code-box" id="pluginPreviewBox" style="margin-bottom:14px;"></pre>
+      <div class="btn-row">
+        <button type="button" id="btnCancelPlugin" class="btn">Recusar</button>
+        <button type="button" id="btnApprovePlugin" class="btn btn-primary" style="flex:1;">Permitir e Salvar na Carteira</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="./sdk/authchain.js"></script>
+  <script src="./wallet-store.js"></script>
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode') || 'login';
+    const targetOrigin = params.get('origin') || '*';
+    const nodeParam = params.get('node') || '';
+    const requestedScopes = (params.get('scopes') || 'nickname,avatar,publicEmail,links').split(',').map(s => s.trim()).filter(Boolean);
+    const reasonParam = params.get('reason') || 'Assinar ação criptográfica';
+
+    document.getElementById('originBadge').textContent = targetOrigin;
+    const noticeEl = document.getElementById('popupNotice');
+    function showMsg(msg, kind = 'info') {
+      noticeEl.textContent = msg;
+      noticeEl.className = `notice ${kind === 'ok' ? 'ok' : (kind === 'error' ? 'error' : '')}`;
+      noticeEl.classList.remove('hidden');
+    }
+
+    let pendingSignPayload = null;
+    let pendingPluginObj = null;
+    let activeSigningBundle = null;
+    let selectedScopes = [...requestedScopes];
+
+    function replyToOpener(payload) {
+      if (window.opener) {
+        window.opener.postMessage(payload, targetOrigin === '*' ? '*' : targetOrigin);
+      }
+    }
+
+    const SCOPE_LABELS = {
+      nickname: 'Apelido (Nickname)',
+      avatar: 'Imagem de Avatar',
+      publicEmail: 'E-mail público',
+      links: 'Links sociais e site',
+      plugins: 'Lista de plugins vinculados (plugins[])'
+    };
+
+    function showModeView() {
+      const w = WalletStore.loadWallet();
+      const hasWallet = Boolean(w.identity && w.identity.id && w.encryptedPrivateKey);
+
+      document.getElementById('viewOnboard').classList.add('hidden');
+      document.getElementById('viewLogin').classList.add('hidden');
+      document.getElementById('viewSign').classList.add('hidden');
+      document.getElementById('viewPlugin').classList.add('hidden');
+
+      if (!hasWallet) {
+        document.getElementById('obNode').value = nodeParam || (w.nodes[0] || window.location.origin);
+        document.getElementById('viewOnboard').classList.remove('hidden');
+        return;
+      }
+
+      if (mode === 'login') {
+        document.getElementById('loginTargetSite').textContent = targetOrigin;
+        document.getElementById('loginNickView').textContent = w.profile.nickname || w.identity.id.slice(0, 10);
+        document.getElementById('loginBlockMeta').textContent = `Bloco #${w.identity.block}`;
+        const listEl = document.getElementById('scopesChecklist');
+        listEl.innerHTML = '';
+        requestedScopes.forEach(sc => {
+          const label = document.createElement('label');
+          label.className = 'scope-item';
+          label.innerHTML = `<input type="checkbox" value="${sc}" checked style="width:16px;height:16px;" /> <span>${SCOPE_LABELS[sc] || sc}</span>`;
+          listEl.appendChild(label);
+        });
+        document.getElementById('viewLogin').classList.remove('hidden');
+      } else if (mode === 'sign') {
+        document.getElementById('signReasonText').textContent = `${targetOrigin} — ${reasonParam}`;
+        document.getElementById('signPayloadPreview').textContent = pendingSignPayload
+          ? (typeof pendingSignPayload === 'string' ? pendingSignPayload : JSON.stringify(pendingSignPayload, null, 2))
+          : 'Aguardando dados do site...';
+        document.getElementById('viewSign').classList.remove('hidden');
+      } else if (mode === 'plugin') {
+        document.getElementById('pluginPreviewBox').textContent = pendingPluginObj
+          ? JSON.stringify(pendingPluginObj, null, 2)
+          : 'Aguardando manifesto do plugin...';
+        document.getElementById('viewPlugin').classList.remove('hidden');
+      }
+    }
+
+    // First-time wallet creation right inside popup
+    document.getElementById('btnOnboardCreate').onclick = async () => {
+      const btn = document.getElementById('btnOnboardCreate');
+      const nickname = document.getElementById('obNickname').value.trim();
+      const passphrase = document.getElementById('obPassphrase').value;
+      const nodeUrl = document.getElementById('obNode').value.trim().replace(/\/+$/, '');
+      if (!passphrase || passphrase.length < 4) {
+        return showMsg('Defina uma senha com pelo menos 4 caracteres.', 'error');
+      }
+      btn.disabled = true;
+      try {
+        const w = WalletStore.loadWallet();
+        if (nodeUrl && !w.nodes.includes(nodeUrl)) w.nodes.unshift(nodeUrl);
+        WalletStore.saveWallet(w);
+        const resolvedNode = await WalletStore.resolveNodeUrl(nodeUrl);
+        showMsg('Gerando chave ECDSA P-256 (PBKDF2 + Salt)...', 'info');
+        const gen = await AuthChainClient.generateKeyPair({ passphrase });
+        const client = new AuthChainClient({ serverUrl: resolvedNode });
+        const reg = await client.registerPublicKey({
+          x: gen.x,
+          y: gen.y,
+          privateKey: gen.keyPair.privateKey,
+          onChallenge: (c) => showMsg(`Resolvendo PoW anti-spam (dificuldade ${c.difficulty})...`, 'info')
+        });
+        w.identity = { id: reg.id, block: reg.block, x: reg.x, y: reg.y };
+        w.encryptedPrivateKey = gen.encryptedPrivateKey;
+        if (nickname) w.profile.nickname = nickname;
+        WalletStore.saveWallet(w);
+
+        activeSigningBundle = { signingKey: gen.keyPair.privateKey, privateKeyJwk: gen.privateKeyJwk };
+        showMsg(`Identidade criada no Bloco #${reg.block}! Finalizando autorização...`, 'ok');
+        if (mode === 'login') {
+          await startLoginHandshake(passphrase);
+        } else {
+          showModeView();
+        }
+      } catch (err) {
+        showMsg(err.message || 'Erro ao criar carteira', 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    document.getElementById('obImportFile').onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        if (!parsed.identity || !parsed.encryptedPrivateKey) throw new Error('Backup JSON inválido.');
+        WalletStore.saveWallet(parsed);
+        showMsg('Carteira importada! Digite sua senha para continuar.', 'ok');
+        showModeView();
+      } catch (err) {
+        showMsg(err.message, 'error');
+      }
+    };
+
+    async function startLoginHandshake(passOverride) {
+      const w = WalletStore.loadWallet();
+      const pass = passOverride !== undefined ? passOverride : document.getElementById('loginPassphrase').value;
+      if (!activeSigningBundle) {
+        activeSigningBundle = await AuthChainClient.unlockKeyBundle(w.encryptedPrivateKey, pass);
+      }
+      const checked = Array.from(document.querySelectorAll('#scopesChecklist input[type="checkbox"]:checked')).map(c => c.value);
+      selectedScopes = checked.length ? checked : requestedScopes;
+      const nodeUrl = await WalletStore.resolveNodeUrl(nodeParam);
+      replyToOpener({ type: 'AUTHCHAIN_IDENTITY_READY', id: w.identity.id, nodeUrl });
+    }
+
+    document.getElementById('btnApproveLogin').onclick = async () => {
+      const btn = document.getElementById('btnApproveLogin');
+      btn.disabled = true;
+      try {
+        await startLoginHandshake();
+      } catch (err) {
+        btn.disabled = false;
+        showMsg('Senha incorreta ou falha ao desbloquear chave.', 'error');
+      }
+    };
+
+    document.getElementById('btnCancelLogin').onclick = () => replyToOpener({ type: 'AUTHCHAIN_CANCELLED', error: 'Login recusado pelo usuário' });
+    document.getElementById('btnCancelSign').onclick = () => replyToOpener({ type: 'AUTHCHAIN_CANCELLED', error: 'Assinatura cancelada' });
+    document.getElementById('btnCancelPlugin').onclick = () => replyToOpener({ type: 'AUTHCHAIN_CANCELLED', error: 'Plugin recusado' });
+
+    document.getElementById('btnApproveSign').onclick = async () => {
+      const btn = document.getElementById('btnApproveSign');
+      const pass = document.getElementById('signPassphrase').value;
+      const w = WalletStore.loadWallet();
+      btn.disabled = true;
+      try {
+        const bundle = await AuthChainClient.unlockKeyBundle(w.encryptedPrivateKey, pass);
+        const payloadText = typeof pendingSignPayload === 'string' ? pendingSignPayload : JSON.stringify(pendingSignPayload);
+        const signature = await AuthChainClient.signPayload(bundle.signingKey, payloadText);
+        const profPkg = await WalletStore.buildSignedProfilePackage(bundle.signingKey, w, ['nickname', 'avatar', 'publicEmail', 'links'], targetOrigin);
+        replyToOpener({
+          type: 'AUTHCHAIN_ACTION_SIGNED',
+          result: {
+            id: w.identity.id,
+            block: w.identity.block,
+            publicKey: { kty: 'EC', crv: 'P-256', x: w.identity.x, y: w.identity.y },
+            payloadText,
+            signature,
+            profileText: profPkg.profileText,
+            profileSignature: profPkg.profileSignature
+          }
+        });
+      } catch (err) {
+        btn.disabled = false;
+        showMsg('Senha incorreta ou falha ao assinar.', 'error');
+      }
+    };
+
+    document.getElementById('btnApprovePlugin').onclick = () => {
+      if (!pendingPluginObj || !pendingPluginObj.id) {
+        return showMsg('Manifesto de plugin inválido.', 'error');
+      }
+      const w = WalletStore.loadWallet();
+      const idx = w.plugins.findIndex(p => p.id === pendingPluginObj.id);
+      const entry = {
+        id: String(pendingPluginObj.id),
+        name: String(pendingPluginObj.name || pendingPluginObj.id),
+        origin: String(pendingPluginObj.origin || targetOrigin),
+        entryUrl: String(pendingPluginObj.entryUrl || ''),
+        scopes: Array.isArray(pendingPluginObj.scopes) ? pendingPluginObj.scopes : ['nickname', 'avatar'],
+        enabled: true,
+        addedAt: new Date().toISOString(),
+        data: pendingPluginObj.data || {}
+      };
+      if (idx >= 0) w.plugins[idx] = { ...w.plugins[idx], ...entry };
+      else w.plugins.push(entry);
+      WalletStore.saveWallet(w);
+      replyToOpener({ type: 'AUTHCHAIN_PLUGIN_RESULT', result: { installed: true, plugin: entry } });
+    };
+
+    window.addEventListener('message', async (event) => {
+      if (targetOrigin !== '*' && event.origin !== targetOrigin) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'AUTHCHAIN_SIGN_CHALLENGE' && activeSigningBundle) {
+        try {
+          const w = WalletStore.loadWallet();
+          const signature = await AuthChainClient.signChallenge(activeSigningBundle.signingKey, msg.challenge);
+          const profPkg = await WalletStore.buildSignedProfilePackage(activeSigningBundle.signingKey, w, selectedScopes, targetOrigin);
+          replyToOpener({
+            type: 'AUTHCHAIN_LOGIN_SIGNED',
+            challengeId: msg.challengeId,
+            signature,
+            profileText: profPkg.profileText,
+            profileSignature: profPkg.profileSignature,
+            plugins: profPkg.plugins
+          });
+        } catch (err) {
+          showMsg(err.message, 'error');
+        }
+      } else if (msg.type === 'AUTHCHAIN_SIGN_REQUEST') {
+        pendingSignPayload = msg.payload;
+        if (msg.reason) document.getElementById('signReasonText').textContent = `${targetOrigin} — ${msg.reason}`;
+        showModeView();
+      } else if (msg.type === 'AUTHCHAIN_PLUGIN_REQUEST') {
+        pendingPluginObj = msg.plugin;
+        showModeView();
+      } else if (msg.type === 'AUTHCHAIN_ERROR') {
+        showMsg(msg.error || 'Erro no servidor AuthChainJS', 'error');
+        document.getElementById('btnApproveLogin').disabled = false;
+      }
+    });
+
+    showModeView();
+    replyToOpener({ type: 'AUTHCHAIN_POPUP_READY' });
+  </script>
+</body>
+</html>

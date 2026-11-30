@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AuthChainJS — Mensageiro P2P Criptografado</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    html, body { height: 100%; }
+    .chat-shell {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 16px 24px 24px;
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 16px;
+      height: calc(100vh - 64px);
+    }
+    @media (max-width: 860px) {
+      .chat-shell { grid-template-columns: 1fr; height: auto; padding: 12px; }
+    }
+    .sidebar-panel, .thread-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .sidebar-scroll, .messages-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+    }
+    .contact-btn {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      margin-bottom: 6px;
+      font-family: inherit;
+    }
+    .contact-btn:hover { background: var(--surface-subtle); }
+    .contact-btn.active { background: var(--surface-subtle); border-color: var(--border); }
+    .msg-bubble {
+      max-width: 78%;
+      padding: 10px 14px;
+      border-radius: 10px;
+      margin-bottom: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 14px;
+    }
+    .msg-bubble.mine {
+      margin-left: auto;
+      background: #eff6ff;
+      border-color: #bfdbfe;
+    }
+    .msg-meta {
+      font-size: 11px;
+      color: var(--text-soft);
+      margin-top: 4px;
+    }
+    .composer {
+      border-top: 1px solid var(--border);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background: var(--surface);
+    }
+    .composer-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .composer-row input[type="text"] {
+      flex: 1;
+      min-width: 180px;
+      min-height: 40px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: inherit;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a href="./index.html" class="topbar-brand">AuthChainJS Mensageiro</a>
+    <nav class="topbar-nav">
+      <a href="./index.html" target="authchain_wallet">Carteira</a>
+      <span class="meta-line mono" id="selfHeaderInfo">Desbloqueie sua chave</span>
+    </nav>
+    <div class="topbar-action">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer;">
+        <input id="togglePresence" type="checkbox" style="width:16px;height:16px;" />
+        <span>Anunciar Online</span>
+      </label>
+    </div>
+  </header>
+
+  <!-- UNLOCK GATE -->
+  <div id="unlockGate" class="container" style="max-width:480px;">
+    <div class="panel">
+      <div class="panel-header">
+        <h1 class="panel-title">Desbloquear Mensageiro P2P</h1>
+        <span class="meta-line">E2EE · ECDH + AES-GCM</span>
+      </div>
+      <div id="unlockNotice" class="notice hidden"></div>
+      <div id="noWalletMsg" class="notice hidden">
+        Nenhuma carteira encontrada neste navegador. <a href="./index.html">Crie sua identidade no Portal primeiro.</a>
+      </div>
+      <div id="unlockForm">
+        <div class="field">
+          <label for="chatPassphrase">Passphrase da carteira</label>
+          <input id="chatPassphrase" type="password" placeholder="Digite sua senha para conectar" />
+        </div>
+        <div class="field">
+          <label for="chatNodeUrl">Servidor de Sinalização</label>
+          <input id="chatNodeUrl" type="url" />
+        </div>
+        <button type="button" id="btnUnlockChat" class="btn btn-primary" style="width:100%;">Conectar na Rede P2P</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MESSENGER WORKSPACE -->
+  <main id="chatWorkspace" class="chat-shell hidden">
+    <aside class="sidebar-panel">
+      <div style="padding:12px;border-bottom:1px solid var(--border);">
+        <div class="field" style="margin-bottom:8px;">
+          <label for="quickPeerId">Chamar / Adicionar por ID</label>
+          <input id="quickPeerId" type="text" class="mono" placeholder="ID da blockchain (64 hex)" />
+        </div>
+        <button type="button" id="btnCallNewPeer" class="btn btn-primary" style="width:100%;">Enviar Solicitação P2P</button>
+      </div>
+      <div class="sidebar-scroll" id="contactsSidebar"></div>
+      <div style="padding:10px 12px;border-top:1px solid var(--border);font-size:12px;color:var(--text-soft);">
+        Fila local pendente (IndexedDB): <strong id="outboxCount" class="mono">0</strong>
+      </div>
+    </aside>
+
+    <section class="thread-panel">
+      <div class="panel-header" style="padding:12px 16px;margin:0;">
+        <div>
+          <h2 class="panel-title" id="activePeerTitle">Selecione um contato</h2>
+          <div class="meta-line mono" id="activePeerMeta">Nenhuma conversa selecionada</div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btnConnectActive" class="btn" disabled>Conectar Canal P2P</button>
+          <button type="button" id="btnFlushOutbox" class="btn" disabled>Despachar Fila</button>
+        </div>
+      </div>
+
+      <div id="incomingCallBanner" class="notice hidden" style="margin:12px 12px 0;">
+        <div id="incomingCallText" style="margin-bottom:8px;font-weight:600;"></div>
+        <div class="btn-row">
+          <button type="button" id="btnAcceptAdd" class="btn btn-primary">Aceitar e Adicionar aos Contatos</button>
+          <button type="button" id="btnAcceptOnce" class="btn">Aceitar só esta conversa</button>
+          <button type="button" id="btnRejectBlock" class="btn btn-danger">Recusar e Bloquear</button>
+        </div>
+      </div>
+
+      <div class="messages-scroll" id="messagesList">
+        <div class="notice">Selecione um contato à esquerda ou informe um ID para conversar via WebRTC DataChannel criptografado ponta-a-ponta.</div>
+      </div>
+
+      <div class="composer">
+        <div class="composer-row">
+          <input id="msgInput" type="text" placeholder="Escreva uma mensagem E2EE..." disabled />
+          <button type="button" id="btnSendText" class="btn btn-primary" disabled>Enviar</button>
+        </div>
+        <div class="composer-row">
+          <button type="button" id="btnRecordAudio" class="btn" disabled>Gravar Áudio</button>
+          <label class="btn" style="margin:0;">
+            Enviar Áudio / Vídeo / Arquivo
+            <input id="mediaFileInput" type="file" accept="audio/*,video/*,image/*" class="hidden" disabled />
+          </label>
+          <span class="meta-line" id="transferStatus"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="./sdk/authchain.js"></script>
+  <script src="./wallet-store.js"></script>
+  <script>
+    window.name = 'authchain_messenger';
+    const urlParams = new URLSearchParams(window.location.search);
+    const initialTargetId = urlParams.get('to') || '';
+
+    let wallet = WalletStore.loadWallet();
+    let keyBundle = null;
+    let client = null;
+    let activeNodeUrl = '';
+    let activePeerId = initialTargetId || '';
+    const peerPresence = new Map(); // id -> boolean
+    const tempTrustedKeys = new Map(); // id -> { x, y, nickname }
+    let pendingIncomingCall = null;
+    let mediaRecorder = null;
+    let recordedChunks = [];
+
+    function showUnlockNotice(msg, kind = 'info') {
+      const el = document.getElementById('unlockNotice');
+      el.textContent = msg;
+      el.className = `notice ${kind === 'ok' ? 'ok' : (kind === 'error' ? 'error' : '')}`;
+      el.classList.remove('hidden');
+    }
+
+    (function initGate() {
+      if (!wallet.identity || !wallet.encryptedPrivateKey) {
+        document.getElementById('noWalletMsg').classList.remove('hidden');
+        document.getElementById('unlockForm').classList.add('hidden');
+        return;
+      }
+      document.getElementById('chatNodeUrl').value = wallet.nodes[0] || window.location.origin;
+      document.getElementById('togglePresence').checked = Boolean(wallet.settings && wallet.settings.announcePresence);
+      if (initialTargetId) {
+        document.getElementById('quickPeerId').value = initialTargetId;
+      }
+    })();
+
+    function findContact(id) {
+      return (wallet.contacts || []).find(c => c.id === id) || null;
+    }
+
+    async function resolvePeerPublicKey(peerId) {
+      const contact = findContact(peerId);
+      if (contact && contact.x && contact.y) {
+        return { x: contact.x, y: contact.y };
+      }
+      const temp = tempTrustedKeys.get(peerId);
+      if (temp && temp.x && temp.y) {
+        return { x: temp.x, y: temp.y };
+      }
+      const res = await fetch(`${activeNodeUrl}/api/keys/${encodeURIComponent(peerId)}`);
+      if (!res.ok) throw new Error('Chave pública do destinatário não encontrada na blockchain.');
+      const data = await res.json();
+      tempTrustedKeys.set(peerId, { x: data.publicKey.x, y: data.publicKey.y });
+      return data.publicKey;
+    }
+
+    async function refreshOutboxBadge() {
+      const items = await WalletStore.outbox.list();
+      document.getElementById('outboxCount').textContent = String(items.length);
+      return items;
+    }
+
+    async function renderContactsSidebar() {
+      wallet = WalletStore.loadWallet();
+      const el = document.getElementById('contactsSidebar');
+      el.innerHTML = '';
+      const contacts = (wallet.contacts || []).filter(c => c.status !== 'blocked');
+      if (!contacts.length) {
+        el.innerHTML = '<div class="notice">Nenhum contato salvo. Envie uma solicitação pelo ID acima.</div>';
+        return;
+      }
+      contacts.forEach(c => {
+        const isOpen = client && client.isPeerOpen(c.id);
+        const isOnline = peerPresence.get(c.id);
+        const statusText = isOpen ? 'Canal P2P aberto' : (isOnline ? 'Online' : 'Offline');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `contact-btn ${activePeerId === c.id ? 'active' : ''}`;
+        btn.innerHTML = `
+          <div class="avatar-preview" style="width:38px;height:38px;font-size:13px;">${(c.nickname || c.id).slice(0, 2).toUpperCase()}</div>
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:600;font-size:14px;">${c.nickname || c.id.slice(0, 10)}</div>
+            <div class="meta-line" style="font-size:12px;">${statusText} · <span class="mono">${c.id.slice(0, 10)}...</span></div>
+          </div>
+        `;
+        btn.onclick = () => selectPeer(c.id);
+        el.appendChild(btn);
+      });
+    }
+
+    async function renderThread() {
+      const titleEl = document.getElementById('activePeerTitle');
+      const metaEl = document.getElementById('activePeerMeta');
+      const listEl = document.getElementById('messagesList');
+      const hasTarget = Boolean(activePeerId);
+
+      document.getElementById('btnConnectActive').disabled = !hasTarget;
+      document.getElementById('btnFlushOutbox').disabled = !hasTarget;
+      document.getElementById('msgInput').disabled = !hasTarget;
+      document.getElementById('btnSendText').disabled = !hasTarget;
+      document.getElementById('btnRecordAudio').disabled = !hasTarget;
+      document.getElementById('mediaFileInput').disabled = !hasTarget;
+
+      if (!hasTarget) {
+        titleEl.textContent = 'Selecione um contato';
+        metaEl.textContent = 'Nenhuma conversa selecionada';
+        return;
+      }
+
+      const contact = findContact(activePeerId);
+      const isOpen = client && client.isPeerOpen(activePeerId);
+      const isOnline = peerPresence.get(activePeerId);
+      titleEl.textContent = (contact && contact.nickname) || `ID ${activePeerId.slice(0, 12)}...`;
+      metaEl.textContent = `${activePeerId.slice(0, 18)}... · ${isOpen ? 'RTCDataChannel E2EE aberto' : (isOnline ? 'Online (canal fechado)' : 'Offline (fila local no remetente)')}`;
+
+      const [allMsgs, outbox] = await Promise.all([
+        WalletStore.messages.listAll(),
+        WalletStore.outbox.list()
+      ]);
+
+      const threadMsgs = allMsgs
+        .filter(m => m.peerId === activePeerId)
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+      const queuedMap = new Set(outbox.filter(o => o.toId === activePeerId).map(o => o.msgId));
+
+      listEl.innerHTML = '';
+      if (!threadMsgs.length) {
+        listEl.innerHTML = '<div class="notice">Nenhuma mensagem nesta conversa ainda. Se o contato estiver offline, suas mensagens ficam na fila local até ele conectar.</div>';
+        return;
+      }
+
+      threadMsgs.forEach(m => {
+        const bubble = document.createElement('div');
+        bubble.className = `msg-bubble ${m.direction === 'out' ? 'mine' : ''}`;
+        if (m.kind === 'audio') {
+          bubble.innerHTML = `<div><strong>Áudio (${m.fileName || 'nota-de-voz'})</strong></div><audio controls src="${m.dataUrl}" style="max-width:100%;margin-top:6px;"></audio>`;
+        } else if (m.kind === 'video') {
+          bubble.innerHTML = `<div><strong>Vídeo (${m.fileName || 'video'})</strong></div><video controls src="${m.dataUrl}" style="max-width:100%;max-height:240px;margin-top:6px;border-radius:6px;"></video>`;
+        } else if (m.kind === 'file') {
+          bubble.innerHTML = `<div><strong>Arquivo:</strong> <a href="${m.dataUrl}" download="${m.fileName || 'arquivo'}">${m.fileName || 'Baixar arquivo'}</a></div>`;
+        } else {
+          const textDiv = document.createElement('div');
+          textDiv.textContent = m.text || '';
+          bubble.appendChild(textDiv);
+        }
+        const meta = document.createElement('div');
+        meta.className = 'msg-meta mono';
+        const stateTag = m.direction === 'out'
+          ? (queuedMap.has(m.msgId) ? 'Na fila local (offline)' : (m.acked ? 'Entregue E2EE' : 'Enviado P2P'))
+          : 'Verificado E2EE';
+        meta.textContent = `${new Date(m.createdAt).toLocaleTimeString()} · ${stateTag}`;
+        bubble.appendChild(meta);
+        listEl.appendChild(bubble);
+      });
+      listEl.scrollTop = listEl.scrollHeight;
+    }
+
+    function selectPeer(id) {
+      activePeerId = id;
+      renderContactsSidebar();
+      renderThread();
+    }
+
+    async function flushOutboxForPeer(peerId) {
+      if (!client || !client.isPeerOpen(peerId)) return;
+      const items = (await WalletStore.outbox.list())
+        .filter(item => item.toId === peerId)
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+      for (const item of items) {
+        try {
+          document.getElementById('transferStatus').textContent = `Despachando ${item.kind}...`;
+          await client.sendChunkedEnvelope(peerId, {
+            type: 'e2ee-msg',
+            msgId: item.msgId,
+            from: wallet.identity.id,
+            envelope: item.envelope
+          }, (ratio) => {
+            document.getElementById('transferStatus').textContent = `Enviando P2P: ${Math.round(ratio * 100)}%`;
+          });
+        } catch (err) {
+          break;
+        }
+      }
+      document.getElementById('transferStatus').textContent = '';
+    }
+
+    async function queueAndSendMessage(kind, payloadFields) {
+      if (!activePeerId || !keyBundle) return;
+      const peerPubKey = await resolvePeerPublicKey(activePeerId);
+      const msgId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const createdAt = Date.now();
+
+      const clearPayload = { kind, createdAt, ...payloadFields };
+      const envelope = await AuthChainClient.encryptE2EE({
+        myPrivateKeyJwk: keyBundle.privateKeyJwk,
+        mySigningKey: keyBundle.signingKey,
+        peerPublicKey: peerPubKey,
+        data: clearPayload
+      });
+
+      await WalletStore.messages.save({
+        msgId,
+        peerId: activePeerId,
+        direction: 'out',
+        kind,
+        text: payloadFields.text || '',
+        dataUrl: payloadFields.dataUrl || '',
+        fileName: payloadFields.fileName || '',
+        createdAt,
+        acked: false
+      });
+
+      await WalletStore.outbox.add({
+        msgId,
+        toId: activePeerId,
+        kind,
+        createdAt,
+        envelope
+      });
+
+      await refreshOutboxBadge();
+      await renderThread();
+
+      if (client.isPeerOpen(activePeerId)) {
+        await flushOutboxForPeer(activePeerId);
+      } else {
+        await initiateCallToPeer(activePeerId);
+      }
+    }
+
+    async function initiateCallToPeer(targetId) {
+      const profPkg = await WalletStore.buildSignedProfilePackage(
+        keyBundle.signingKey,
+        wallet,
+        ['nickname', 'avatar'],
+        'authchain-p2p'
+      );
+      client.sendCallRequest(targetId, {
+        profile: profPkg.filteredProfile,
+        profileText: profPkg.profileText,
+        profileSignature: profPkg.profileSignature
+      });
+    }
+
+    document.getElementById('btnUnlockChat').onclick = async () => {
+      const btn = document.getElementById('btnUnlockChat');
+      const pass = document.getElementById('chatPassphrase').value;
+      const nodeInput = document.getElementById('chatNodeUrl').value.trim().replace(/\/+$/, '');
+      btn.disabled = true;
+      try {
+        keyBundle = await AuthChainClient.unlockKeyBundle(wallet.encryptedPrivateKey, pass);
+        activeNodeUrl = await WalletStore.resolveNodeUrl(nodeInput);
+        const wsUrl = activeNodeUrl.replace(/^http/i, 'ws') + '/signaling';
+
+        client = new AuthChainClient({
+          serverUrl: activeNodeUrl,
+          wsUrl,
+          onPresenceUpdate: ({ id, online }) => {
+            peerPresence.set(id, online);
+            renderContactsSidebar();
+            if (activePeerId === id) renderThread();
+            if (online && findContact(id)?.status === 'accepted') {
+              WalletStore.outbox.list().then(items => {
+                if (items.some(o => o.toId === id) && !client.isPeerOpen(id)) {
+                  initiateCallToPeer(id).catch(() => {});
+                }
+              });
+            }
+          },
+          onPresenceSnapshot: (snap) => {
+            Object.entries(snap || {}).forEach(([id, on]) => peerPresence.set(id, Boolean(on)));
+            renderContactsSidebar();
+            renderThread();
+          },
+          onCallRequest: async (req) => {
+            const existing = findContact(req.from);
+            if (existing && existing.status === 'blocked') {
+              client.rejectCall(req.from, 'blocked');
+              return;
+            }
+            try {
+              const peerPub = await resolvePeerPublicKey(req.from);
+              let verifiedNick = (existing && existing.nickname) || `ID ${req.from.slice(0, 10)}`;
+              let verifiedAvatar = (existing && existing.avatar) || '';
+              if (req.profileText && req.profileSignature) {
+                const ok = await AuthChainClient.verifyPayload(peerPub, req.profileText, req.profileSignature);
+                if (ok) {
+                  const parsed = JSON.parse(req.profileText);
+                  if (parsed.profile) {
+                    verifiedNick = parsed.profile.nickname || verifiedNick;
+                    verifiedAvatar = parsed.profile.avatar || verifiedAvatar;
+                  }
+                }
+              }
+              if (existing && existing.status === 'accepted') {
+                client.acceptCall(req.from, {});
+                return;
+              }
+              pendingIncomingCall = {
+                id: req.from,
+                x: peerPub.x,
+                y: peerPub.y,
+                nickname: verifiedNick,
+                avatar: verifiedAvatar
+              };
+              document.getElementById('incomingCallText').textContent = `${verifiedNick} (${req.from.slice(0, 14)}...) quer iniciar conversa P2P.`;
+              document.getElementById('incomingCallBanner').classList.remove('hidden');
+            } catch (_) {}
+          },
+          onCallAccept: async ({ from }) => {
+            try {
+              await client.connectToPeer(from);
+            } catch (_) {}
+          },
+          onDataChannelOpen: async (peerId) => {
+            renderContactsSidebar();
+            renderThread();
+            await flushOutboxForPeer(peerId);
+          },
+          onDataChannelClose: () => {
+            renderContactsSidebar();
+            renderThread();
+          },
+          onDataMessage: async (peerId, msg) => {
+            if (!msg || typeof msg !== 'object') return;
+            if (msg.type === 'ack' && msg.msgId) {
+              await WalletStore.outbox.remove(msg.msgId);
+              const all = await WalletStore.messages.listAll();
+              const found = all.find(m => m.msgId === msg.msgId);
+              if (found) {
+                found.acked = true;
+                await WalletStore.messages.save(found);
+              }
+              await refreshOutboxBadge();
+              if (activePeerId === peerId) renderThread();
+              return;
+            }
+            if (msg.type === 'e2ee-msg' && msg.envelope) {
+              try {
+                const peerPub = await resolvePeerPublicKey(peerId);
+                const plainText = await AuthChainClient.decryptE2EE({
+                  myPrivateKeyJwk: keyBundle.privateKeyJwk,
+                  peerPublicKey: peerPub,
+                  envelope: msg.envelope
+                });
+                const clear = JSON.parse(plainText);
+                await WalletStore.messages.save({
+                  msgId: msg.msgId,
+                  peerId,
+                  direction: 'in',
+                  kind: clear.kind || 'text',
+                  text: clear.text || '',
+                  dataUrl: clear.dataUrl || '',
+                  fileName: clear.fileName || '',
+                  createdAt: clear.createdAt || Date.now(),
+                  acked: true
+                });
+                if (client.isPeerOpen(peerId)) {
+                  client.sendData(peerId, { type: 'ack', msgId: msg.msgId });
+                }
+                if (!activePeerId) selectPeer(peerId);
+                else if (activePeerId === peerId) renderThread();
+              } catch (err) {
+                document.getElementById('transferStatus').textContent = `Falha E2EE de ${peerId.slice(0, 8)}: ${err.message}`;
+              }
+            }
+          }
+        });
+
+        await client.connect({
+          id: wallet.identity.id,
+          privateKey: keyBundle.signingKey,
+          announcePresence: Boolean(wallet.settings && wallet.settings.announcePresence)
+        });
+
+        document.getElementById('selfHeaderInfo').textContent = `${wallet.profile.nickname || 'Identidade'} · ${wallet.identity.id.slice(0, 10)}...`;
+        document.getElementById('unlockGate').classList.add('hidden');
+        document.getElementById('chatWorkspace').classList.remove('hidden');
+
+        const ids = (wallet.contacts || []).map(c => c.id);
+        if (ids.length) client.checkPresence(ids);
+
+        await refreshOutboxBadge();
+        await renderContactsSidebar();
+        if (activePeerId) {
+          selectPeer(activePeerId);
+        }
+      } catch (err) {
+        btn.disabled = false;
+        showUnlockNotice(err.message || 'Erro ao desbloquear ou conectar', 'error');
+      }
+    };
+
+    document.getElementById('togglePresence').onchange = (e) => {
+      wallet.settings.announcePresence = e.target.checked;
+      WalletStore.saveWallet(wallet);
+      if (client) client.setPresence(e.target.checked);
+    };
+
+    document.getElementById('btnCallNewPeer').onclick = async () => {
+      const targetId = document.getElementById('quickPeerId').value.trim();
+      if (!targetId) return;
+      await resolvePeerPublicKey(targetId);
+      selectPeer(targetId);
+      await initiateCallToPeer(targetId);
+    };
+
+    document.getElementById('btnConnectActive').onclick = async () => {
+      if (activePeerId) await initiateCallToPeer(activePeerId);
+    };
+
+    document.getElementById('btnFlushOutbox').onclick = async () => {
+      if (activePeerId) await flushOutboxForPeer(activePeerId);
+    };
+
+    document.getElementById('btnAcceptAdd').onclick = () => {
+      if (!pendingIncomingCall) return;
+      const c = pendingIncomingCall;
+      const idx = wallet.contacts.findIndex(x => x.id === c.id);
+      const entry = { ...c, status: 'accepted', addedAt: new Date().toISOString() };
+      if (idx >= 0) wallet.contacts[idx] = { ...wallet.contacts[idx], ...entry };
+      else wallet.contacts.push(entry);
+      WalletStore.saveWallet(wallet);
+      document.getElementById('incomingCallBanner').classList.add('hidden');
+      client.acceptCall(c.id, {});
+      selectPeer(c.id);
+      pendingIncomingCall = null;
+    };
+
+    document.getElementById('btnAcceptOnce').onclick = () => {
+      if (!pendingIncomingCall) return;
+      const c = pendingIncomingCall;
+      document.getElementById('incomingCallBanner').classList.add('hidden');
+      client.acceptCall(c.id, {});
+      selectPeer(c.id);
+      pendingIncomingCall = null;
+    };
+
+    document.getElementById('btnRejectBlock').onclick = () => {
+      if (!pendingIncomingCall) return;
+      const c = pendingIncomingCall;
+      const idx = wallet.contacts.findIndex(x => x.id === c.id);
+      const entry = { ...c, status: 'blocked', addedAt: new Date().toISOString() };
+      if (idx >= 0) wallet.contacts[idx] = { ...wallet.contacts[idx], ...entry };
+      else wallet.contacts.push(entry);
+      WalletStore.saveWallet(wallet);
+      document.getElementById('incomingCallBanner').classList.add('hidden');
+      client.rejectCall(c.id, 'blocked');
+      pendingIncomingCall = null;
+      renderContactsSidebar();
+    };
+
+    document.getElementById('btnSendText').onclick = async () => {
+      const input = document.getElementById('msgInput');
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      await queueAndSendMessage('text', { text });
+    };
+
+    document.getElementById('msgInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        document.getElementById('btnSendText').click();
+      }
+    });
+
+    document.getElementById('mediaFileInput').onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const dataUrl = await new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(r.result);
+        r.onerror = rej;
+        r.readAsDataURL(file);
+      });
+      const kind = file.type.startsWith('audio/') ? 'audio' : (file.type.startsWith('video/') ? 'video' : 'file');
+      await queueAndSendMessage(kind, { dataUrl, fileName: file.name, mimeType: file.type });
+      e.target.value = '';
+    };
+
+    document.getElementById('btnRecordAudio').onclick = async () => {
+      const btn = document.getElementById('btnRecordAudio');
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        mediaRecorder.stop();
+        btn.textContent = 'Gravar Áudio';
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        document.getElementById('transferStatus').textContent = 'Microfone indisponível neste navegador.';
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordedChunks = [];
+      mediaRecorder = new MediaRecorder(stream);
+      mediaRecorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordedChunks.push(ev.data);
+      };
+      mediaRecorder.onstop = async () => {
+        stream.getTracks().forEach(t => t.stop());
+        const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+        const dataUrl = await new Promise((res) => {
+          const r = new FileReader();
+          r.onload = () => res(r.result);
+          r.readAsDataURL(blob);
+        });
+        await queueAndSendMessage('audio', { dataUrl, fileName: `voz-${Date.now()}.webm`, mimeType: blob.type });
+      };
+      mediaRecorder.start();
+      btn.textContent = 'Parar Gravação';
+    };
+  </script>
+</body>
+</html>
