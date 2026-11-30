@@ -112,7 +112,7 @@ function sendJson(res, statusCode, payload, req) {
     res.writeHead(statusCode, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': allowedOrigin || '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization'
     })
     res.end(JSON.stringify(payload))
@@ -435,6 +435,47 @@ const server = http.createServer(async (req, res) => {
             return
         }
 
+        // POST /api/peers/authorize - explicitly authorize a peer nodeId to join federation (admin-authenticated)
+        if (req.method === 'POST' && pathname === '/api/peers/authorize') {
+            const adminCheck = isAuthorizedAdminRequest(req)
+            if (!adminCheck.ok) {
+                sendJson(res, adminCheck.status, { error: adminCheck.error }, req)
+                return
+            }
+            const body = await readJsonBody(req)
+            const list = Array.isArray(body.nodeIds)
+                ? body.nodeIds
+                : (body.nodeId ? [body.nodeId] : [])
+            if (list.length === 0) {
+                sendJson(res, 400, { error: 'Missing peer nodeId or nodeIds' }, req)
+                return
+            }
+            let lastResult = null
+            for (const id of list) {
+                lastResult = runtimeState.federation.authorizePeer(id)
+            }
+            sendJson(res, 200, lastResult, req)
+            return
+        }
+
+        // POST /api/peers/revoke or DELETE /api/peers/authorize - revoke a peer nodeId (admin-authenticated)
+        if ((req.method === 'POST' && pathname === '/api/peers/revoke') ||
+            (req.method === 'DELETE' && pathname === '/api/peers/authorize')) {
+            const adminCheck = isAuthorizedAdminRequest(req)
+            if (!adminCheck.ok) {
+                sendJson(res, adminCheck.status, { error: adminCheck.error }, req)
+                return
+            }
+            const body = await readJsonBody(req)
+            if (!body.nodeId || typeof body.nodeId !== 'string') {
+                sendJson(res, 400, { error: 'Missing peer nodeId' }, req)
+                return
+            }
+            const result = runtimeState.federation.revokePeer(body.nodeId)
+            sendJson(res, 200, result, req)
+            return
+        }
+
         // POST /api/peers - dynamically connect to another signaling server (admin-authenticated)
         if (req.method === 'POST' && pathname === '/api/peers') {
             const adminCheck = isAuthorizedAdminRequest(req)
@@ -447,15 +488,15 @@ const server = http.createServer(async (req, res) => {
                 sendJson(res, 400, { error: 'Missing peer WebSocket url' }, req)
                 return
             }
-            const validatedUrl = runtimeState.federation.validatePeerUrl(body.url)
-            if (!validatedUrl) {
-                sendJson(res, 400, { error: 'Invalid or disallowed peer WebSocket url' }, req)
+            const resolved = await runtimeState.federation.resolveAndValidatePeerUrl(body.url)
+            if (!resolved) {
+                sendJson(res, 400, { error: 'Invalid, insecure, or disallowed peer WebSocket url' }, req)
                 return
             }
-            const initiated = runtimeState.federation.connectPeer(validatedUrl)
+            const initiated = await runtimeState.federation.connectPeer(resolved.url, { resolved })
             sendJson(res, initiated ? 202 : 400, {
                 initiated,
-                url: validatedUrl,
+                url: resolved.url,
                 peers: runtimeState.federation.getPeersStatus()
             }, req)
             return

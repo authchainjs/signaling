@@ -9,6 +9,8 @@ const { webcrypto } = require('node:crypto')
 const { WebSocket, WebSocketServer } = require('ws')
 const Credential = require('../lib/credential/')
 const ConnectionGuard = require('../lib/connectionguard/')
+const Federation = require('../lib/federation/')
+const BlockchainFactory = require('../lib/blockchain/')
 
 const ROOT_DIR = path.resolve(__dirname, '..')
 const SERVER_ENTRY = path.join(ROOT_DIR, 'index.js')
@@ -148,6 +150,26 @@ function buildPeerPayload({ signerRole, signerId, peerId, challengeIdI, nonceI, 
     ].join('|')
 }
 
+function buildPeerWelcomePayload({ signerId, peerId, challengeIdI, nonceI, challengeIdR, nonceR, issuedAt, expiresAt, chainLength, lastBlockHash, peers }) {
+    const normalizedPeers = Array.isArray(peers) ? peers.map(p => String(p)) : []
+    const peersDigest = crypto.createHash('sha256').update(JSON.stringify(normalizedPeers), 'utf8').digest('hex')
+    return [
+        'authchainjs-peer-v1',
+        'responder-welcome',
+        String(signerId).toLowerCase(),
+        String(peerId).toLowerCase(),
+        String(challengeIdI),
+        String(nonceI),
+        String(challengeIdR),
+        String(nonceR),
+        String(issuedAt),
+        String(expiresAt),
+        String(Number(chainLength) || 0),
+        String(lastBlockHash || ''),
+        peersDigest
+    ].join('|')
+}
+
 function waitForClose(ws, timeoutMs = 4000) {
     return new Promise((resolve, reject) => {
         if (ws.readyState === WebSocket.CLOSED) {
@@ -232,6 +254,7 @@ async function performValidPeerHandshake(wsUrl, identity) {
 
     assert.equal(welcomeMsg.peerWelcome, true)
     assert.equal(welcomeMsg.authenticated, true)
+    assert.equal(typeof welcomeMsg.signature, 'string')
     return { ws, welcomeMsg, challengeMsg, challengeIdI, nonceI, signatureI }
 }
 
@@ -329,7 +352,52 @@ test('Security Suite: mutual node auth, ConnectionGuard isolation, anti-replay, 
     }))
     assert.equal((await inventedClose).code, 1008)
 
-    // Scenario 3: Sending peerHello with another legitimate server's publicKey + nodeId, signed with wrong privateKey
+    // Scenario 2b: Valid ECDSA keypair NOT authorized in federation must fail fail-closed
+    const unauthWs = await connectAndReceiveOne(nodeB.wsUrl)
+    const unauthClose = waitForClose(unauthWs)
+    unauthWs.send(JSON.stringify({
+        peerHello: true,
+        protocol: 'authchainjs-peer-v1',
+        nodeId: rogueIdentity.nodeId,
+        publicKey: rogueIdentity.publicKey,
+        challengeIdI: crypto.randomUUID(),
+        nonceI: crypto.randomBytes(32).toString('hex'),
+        issuedAt: Date.now()
+    }))
+    assert.equal((await unauthClose).code, 1008)
+
+    // Authorize rogueIdentity on nodeA and nodeB via admin endpoint (requires ADMIN_TOKEN)
+    const unauthzReq = await fetch(`${nodeB.httpUrl}/api/peers/authorize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nodeId: rogueIdentity.nodeId })
+    })
+    assert.equal(unauthzReq.status, 401)
+
+    for (const baseUrl of [nodeA.httpUrl, nodeB.httpUrl]) {
+        const authzRes = await fetch(`${baseUrl}/api/peers/authorize`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${ADMIN_TOKEN}`
+            },
+            body: JSON.stringify({ nodeId: rogueIdentity.nodeId })
+        })
+        assert.equal(authzRes.status, 200)
+    }
+
+    // Authorize healthA on nodeB specifically to test private-key spoofing of an authorized node (Scenario 3)
+    const authzARes = await fetch(`${nodeB.httpUrl}/api/peers/authorize`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${ADMIN_TOKEN}`
+        },
+        body: JSON.stringify({ nodeId: healthA.nodeId })
+    })
+    assert.equal(authzARes.status, 200)
+
+    // Scenario 3: Sending peerHello with another legitimate authorized server's publicKey + nodeId, signed with wrong privateKey
     const chainResp = await fetch(`${nodeA.httpUrl}/api/chain`).then(r => r.json())
     const nodeABlock = chainResp.blocks.find(b => Credential.computeNodeKeyId(b.publicKey.x, b.publicKey.y) === healthA.nodeId)
     assert.ok(nodeABlock)
@@ -462,10 +530,19 @@ test('Security Suite: mutual node auth, ConnectionGuard isolation, anti-replay, 
         assert.equal((await preClose).code, 1008)
     }
 
-    // Mid-handshake (after peerHello, before peerAuth)
+    // Mid-handshake (after peerHello/peerChallenge, before peerAuth)
+    const midIdentity = await generateNodeIdentity()
+    await fetch(`${nodeB.httpUrl}/api/peers/authorize`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${ADMIN_TOKEN}`
+        },
+        body: JSON.stringify({ nodeId: midIdentity.nodeId })
+    }).then(r => assert.equal(r.status, 200))
+
     const midWs = await connectAndReceiveOne(nodeB.wsUrl)
     const midClose = waitForClose(midWs)
-    const midIdentity = await generateNodeIdentity()
     midWs.send(JSON.stringify({
         peerHello: true,
         protocol: 'authchainjs-peer-v1',
@@ -481,47 +558,168 @@ test('Security Suite: mutual node auth, ConnectionGuard isolation, anti-replay, 
     const midPresence = await fetch(`${nodeB.httpUrl}/api/presence/${'z'.repeat(64)}`).then(r => r.json())
     assert.equal(midPresence.online, false)
 
-    // Scenario 8: Outbound connection rejects forged peerWelcome (malicious peer server skipping/faking peerChallenge)
-    const fakeServerPort = 3299
-    const fakeWss = new WebSocketServer({ host: '127.0.0.1', port: fakeServerPort, path: '/signaling' })
-    t.after(() => fakeWss.close())
-
-    let forgedClosedOnFakeServer = false
-    fakeWss.on('connection', (serverWs) => {
-        serverWs.on('message', (raw) => {
-            const m = JSON.parse(raw.toString('utf8'))
-            if (m.peerHello) {
-                // Skip peerChallenge and forge peerWelcome directly
-                serverWs.send(JSON.stringify({
-                    peerWelcome: true,
-                    protocol: 'authchainjs-peer-v1',
-                    authenticated: true,
-                    nodeId: 'c'.repeat(64),
-                    challengeIdI: m.challengeIdI,
-                    challengeIdR: crypto.randomUUID(),
-                    peers: ['ws://127.0.0.1:3998/signaling']
-                }))
-            }
-        })
-        serverWs.on('close', () => {
-            forgedClosedOnFakeServer = true
-        })
-    })
-
-    const addPeerRes = await fetch(`${nodeB.httpUrl}/api/peers`, {
+    // Scenario 8b: Forging peerWelcome AFTER receiving a valid signed peerChallenge
+    // Both unsigned peerWelcome and tampered/wrong-key signed peerWelcome must be rejected with 1008
+    const maliciousResponder = await generateNodeIdentity()
+    await fetch(`${nodeB.httpUrl}/api/peers/authorize`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${ADMIN_TOKEN}`
         },
-        body: JSON.stringify({ url: `ws://127.0.0.1:${fakeServerPort}/signaling` })
+        body: JSON.stringify({ nodeId: maliciousResponder.nodeId })
+    }).then(r => assert.equal(r.status, 200))
+
+    for (const mode of ['unsigned-welcome', 'tampered-peers-welcome', 'wrong-signer-welcome']) {
+        const mockPort = mode === 'unsigned-welcome' ? 3297 : (mode === 'tampered-peers-welcome' ? 3296 : 3295)
+        const mockWss = new WebSocketServer({ host: '127.0.0.1', port: mockPort, path: '/signaling' })
+        let closedCode = null
+        let capturedState = null
+
+        mockWss.on('connection', (serverWs) => {
+            serverWs.on('message', async (raw) => {
+                const m = JSON.parse(raw.toString('utf8'))
+                if (m.peerHello) {
+                    const challengeIdR = crypto.randomUUID()
+                    const nonceR = crypto.randomBytes(32).toString('hex')
+                    const issuedAt = Date.now()
+                    const expiresAt = issuedAt + 4000
+                    const payload = buildPeerPayload({
+                        signerRole: 'responder',
+                        signerId: maliciousResponder.nodeId,
+                        peerId: m.nodeId,
+                        challengeIdI: m.challengeIdI,
+                        nonceI: m.nonceI,
+                        challengeIdR,
+                        nonceR,
+                        issuedAt,
+                        expiresAt
+                    })
+                    const sigR = await signText(maliciousResponder.keyPair.privateKey, payload)
+                    capturedState = { m, challengeIdR, nonceR, issuedAt, expiresAt }
+                    serverWs.send(JSON.stringify({
+                        peerChallenge: true,
+                        protocol: 'authchainjs-peer-v1',
+                        nodeId: maliciousResponder.nodeId,
+                        publicKey: maliciousResponder.publicKey,
+                        challengeIdI: m.challengeIdI,
+                        challengeIdR,
+                        nonceR,
+                        issuedAt,
+                        expiresAt,
+                        signature: sigR
+                    }))
+                    return
+                }
+                if (m.peerAuth && capturedState) {
+                    const welcomeIssuedAt = Date.now()
+                    const welcomeExpiresAt = welcomeIssuedAt + 4000
+                    const signedPeers = ['ws://127.0.0.1:3995/signaling']
+                    const baseMsg = {
+                        peerWelcome: true,
+                        protocol: 'authchainjs-peer-v1',
+                        authenticated: true,
+                        nodeId: maliciousResponder.nodeId,
+                        challengeIdI: capturedState.m.challengeIdI,
+                        challengeIdR: capturedState.challengeIdR,
+                        issuedAt: welcomeIssuedAt,
+                        expiresAt: welcomeExpiresAt,
+                        chainLength: 10,
+                        lastBlockHash: 'a'.repeat(64),
+                        peers: signedPeers
+                    }
+                    if (mode === 'unsigned-welcome') {
+                        serverWs.send(JSON.stringify({
+                            ...baseMsg,
+                            peers: ['ws://127.0.0.1:3994/signaling']
+                        }))
+                    } else if (mode === 'tampered-peers-welcome') {
+                        const welcomePayload = buildPeerWelcomePayload({
+                            signerId: maliciousResponder.nodeId,
+                            peerId: capturedState.m.nodeId,
+                            challengeIdI: capturedState.m.challengeIdI,
+                            nonceI: capturedState.m.nonceI,
+                            challengeIdR: capturedState.challengeIdR,
+                            nonceR: capturedState.nonceR,
+                            issuedAt: welcomeIssuedAt,
+                            expiresAt: welcomeExpiresAt,
+                            chainLength: 10,
+                            lastBlockHash: 'a'.repeat(64),
+                            peers: signedPeers
+                        })
+                        const validSigW = await signText(maliciousResponder.keyPair.privateKey, welcomePayload)
+                        serverWs.send(JSON.stringify({
+                            ...baseMsg,
+                            peers: ['ws://127.0.0.1:3993/signaling'], // tampered after signing!
+                            signature: validSigW
+                        }))
+                    } else {
+                        const welcomePayload = buildPeerWelcomePayload({
+                            signerId: maliciousResponder.nodeId,
+                            peerId: capturedState.m.nodeId,
+                            challengeIdI: capturedState.m.challengeIdI,
+                            nonceI: capturedState.m.nonceI,
+                            challengeIdR: capturedState.challengeIdR,
+                            nonceR: capturedState.nonceR,
+                            issuedAt: welcomeIssuedAt,
+                            expiresAt: welcomeExpiresAt,
+                            chainLength: 10,
+                            lastBlockHash: 'a'.repeat(64),
+                            peers: ['ws://127.0.0.1:3992/signaling']
+                        })
+                        const wrongSignerSigW = await signText(rogueIdentity.keyPair.privateKey, welcomePayload)
+                        serverWs.send(JSON.stringify({
+                            ...baseMsg,
+                            peers: ['ws://127.0.0.1:3992/signaling'],
+                            signature: wrongSignerSigW
+                        }))
+                    }
+                }
+            })
+            serverWs.on('close', (code) => {
+                closedCode = code
+            })
+        })
+
+        const addRes = await fetch(`${nodeB.httpUrl}/api/peers`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${ADMIN_TOKEN}`
+            },
+            body: JSON.stringify({ url: `ws://127.0.0.1:${mockPort}/signaling` })
+        })
+        assert.equal(addRes.status, 202)
+        await waitUntil(() => closedCode !== null, 5000)
+        assert.equal(closedCode, 1008, `${mode} must close with 1008`)
+
+        const statusAfter = await fetch(`${nodeB.httpUrl}/api/peers`).then(r => r.json())
+        for (const evilPort of ['3994', '3993', '3992']) {
+            assert.equal(
+                statusAfter.knownBackbones.some(u => u.includes(`:${evilPort}`)),
+                false,
+                `${mode} must not absorb forged peer list`
+            )
+        }
+        const outEntry = statusAfter.outbound.find(p => p.url.includes(`:${mockPort}`))
+        assert.ok(!outEntry || outEntry.authenticated === false)
+
+        await new Promise(resolve => mockWss.close(resolve))
+    }
+
+    // Scenario 8c: Revoking an active peer immediately closes its connection and blocks future handshakes
+    const revokeRes = await fetch(`${nodeB.httpUrl}/api/peers/revoke`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${ADMIN_TOKEN}`
+        },
+        body: JSON.stringify({ nodeId: rogueIdentity.nodeId })
     })
-    assert.equal(addPeerRes.status, 202)
-    await waitUntil(() => forgedClosedOnFakeServer, 5000)
-    const peersB = await fetch(`${nodeB.httpUrl}/api/peers`).then(r => r.json())
-    assert.equal(peersB.knownBackbones.includes('ws://127.0.0.1:3998/signaling'), false)
-    const fakeOutbound = peersB.outbound.find(p => p.url.includes(`:${fakeServerPort}`))
-    assert.ok(!fakeOutbound || fakeOutbound.authenticated === false)
+    assert.equal(revokeRes.status, 200)
+    const revokedClose = await waitForClose(validSession.ws, 4000)
+    assert.equal(revokedClose.code, 1008)
+    await assert.rejects(performValidPeerHandshake(nodeB.wsUrl, rogueIdentity), /1008|Closed/)
 
     // Scenario 10: Idle connection that never completes handshake times out (nodeA has 600ms timeout)
     const idleWs = await connectAndReceiveOne(nodeA.wsUrl, {
@@ -530,5 +728,206 @@ test('Security Suite: mutual node auth, ConnectionGuard isolation, anti-replay, 
     const idleClose = await waitForClose(idleWs, 3000)
     assert.equal(idleClose.code, 1008)
 
-    validSession.ws.close()
+    // Scenario 11: Private credentials at rest in security/credential.json are ALWAYS encrypted
+    const storedCredB = JSON.parse(fs.readFileSync(path.join(dirB, 'security', 'credential.json'), 'utf8'))
+    assert.equal(storedCredB.ecdsa[2].encrypted, true)
+    assert.equal(storedCredB.ecdsa[2].alg, 'PBKDF2-AES-256-GCM')
+    assert.ok(storedCredB.ecdsa[2].salt && storedCredB.ecdsa[2].iv && storedCredB.ecdsa[2].tag && storedCredB.ecdsa[2].ciphertext)
+    assert.equal(storedCredB.aesgcm.encrypted, true)
+    assert.equal(storedCredB.aesgcm.alg, 'PBKDF2-AES-256-GCM')
+})
+
+test('Security Suite: production wss:// requirement, fail-fast credential protection, and DNS rebinding / CIDR defense', async (t) => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'authchain-prod-sec-'))
+    const prodFailDir = path.join(tmpBase, 'prod-no-secret')
+    const prodOkDir = path.join(tmpBase, 'prod-ok')
+    const prodPlaintextDir = path.join(tmpBase, 'prod-plaintext')
+    fs.mkdirSync(prodFailDir)
+    fs.mkdirSync(prodOkDir)
+    fs.mkdirSync(prodPlaintextDir)
+
+    let prodNode = null
+    t.after(async () => {
+        await stopServerInstance(prodNode)
+        fs.rmSync(tmpBase, { recursive: true, force: true })
+    })
+
+    // 1. In NODE_ENV=production without CREDENTIAL_SECRET/FINGERPRINT, server MUST refuse to start
+    const failExitCode = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [SERVER_ENTRY], {
+            cwd: prodFailDir,
+            env: {
+                ...process.env,
+                NODE_ENV: 'production',
+                PORT: '3211',
+                HOST: '127.0.0.1',
+                CREDENTIAL_SECRET: '',
+                FINGERPRINT: ''
+            },
+            stdio: ['ignore', 'pipe', 'pipe']
+        })
+        child.once('exit', (code) => resolve(code))
+    })
+    assert.notEqual(failExitCode, 0)
+    assert.equal(fs.existsSync(path.join(prodFailDir, 'security', 'credential.json')), false)
+
+    // 2. In NODE_ENV=production, unencrypted plaintext credential.json MUST be rejected
+    fs.mkdirSync(path.join(prodPlaintextDir, 'security'), { recursive: true })
+    fs.writeFileSync(path.join(prodPlaintextDir, 'security', 'credential.json'), JSON.stringify({
+        aesgcm: 'plaintext-secret-key',
+        ecdsa: {
+            0: 'a'.repeat(43),
+            1: 'b'.repeat(43),
+            2: 'plaintext-private-d',
+            3: 'a'.repeat(43),
+            4: 'b'.repeat(43)
+        }
+    }))
+    const plaintextExitCode = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [SERVER_ENTRY], {
+            cwd: prodPlaintextDir,
+            env: {
+                ...process.env,
+                NODE_ENV: 'production',
+                PORT: '3212',
+                HOST: '127.0.0.1',
+                CREDENTIAL_SECRET: 'prod-strong-secret'
+            },
+            stdio: ['ignore', 'pipe', 'pipe']
+        })
+        child.once('exit', (code) => resolve(code))
+    })
+    assert.notEqual(plaintextExitCode, 0)
+
+    // 3. In NODE_ENV=production with CREDENTIAL_SECRET: boots, encrypts at rest, and enforces wss://
+    const PROD_ADMIN = 'prod-admin-token'
+    prodNode = startServerInstance({
+        port: 3213,
+        backbones: ['ws://127.0.0.1:3999/signaling'],
+        tempDir: prodOkDir,
+        env: {
+            NODE_ENV: 'production',
+            PUBLIC_URL: 'ws://127.0.0.1:3213/signaling', // insecure ws:// must not be announced
+            CREDENTIAL_SECRET: 'prod-strong-secret-123',
+            ADMIN_TOKEN: PROD_ADMIN
+        }
+    })
+    await waitForHealth(prodNode.httpUrl)
+
+    const prodPeersStatus = await fetch(`${prodNode.httpUrl}/api/peers`).then(r => r.json())
+    assert.equal(prodPeersStatus.requireTlsPeers, true)
+    assert.equal(prodPeersStatus.allowPrivatePeers, false)
+    assert.equal(prodPeersStatus.requirePeerAuthorization, true)
+    assert.deepEqual(prodPeersStatus.knownBackbones, [])
+    assert.equal(prodPeersStatus.selfUrl, null)
+
+    // POST /api/peers with ws:// MUST be rejected with 400 in production
+    const wsRejectRes = await fetch(`${prodNode.httpUrl}/api/peers`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${PROD_ADMIN}`
+        },
+        body: JSON.stringify({ url: 'ws://93.184.216.34:3000/signaling' })
+    })
+    assert.equal(wsRejectRes.status, 400)
+
+    // 4. DNS & CIDR validation + DNS rebinding (TOCTOU) protection
+    const dnsTestDir = path.join(tmpBase, 'dns-sec')
+    fs.mkdirSync(dnsTestDir)
+    const chain = BlockchainFactory()
+    const credMgr = await new Promise((resolve, reject) => {
+        const cm = new Credential(chain, { securityDir: dnsTestDir })
+        cm.once('done', () => resolve(cm))
+        cm.once('error', reject)
+    })
+
+    // Trap server on 127.0.0.1 to detect if DNS rebinding leaks connection to loopback
+    let trapHit = false
+    const trapPort = 3294
+    const trapWss = new WebSocketServer({ host: '127.0.0.1', port: trapPort, path: '/signaling' })
+    t.after(() => trapWss.close())
+    trapWss.on('connection', () => {
+        trapHit = true
+    })
+
+    let lookupCount = 0
+    const mockRebindLookup = async (hostname) => {
+        lookupCount += 1
+        if (hostname === 'mixed.attacker.example') {
+            return [
+                { address: '93.184.216.34', family: 4 },
+                { address: '127.0.0.1', family: 4 }
+            ]
+        }
+        if (hostname === 'metadata.attacker.example') {
+            return [{ address: '169.254.169.254', family: 4 }]
+        }
+        if (hostname === 'ipv6mapped.attacker.example') {
+            return [{ address: '::ffff:7f00:1', family: 6 }]
+        }
+        if (hostname === 'rebind.attacker.example') {
+            // First lookup returns public IP; any unpinned second lookup would return loopback 127.0.0.1!
+            return lookupCount === 1
+                ? [{ address: '198.51.101.42', family: 4 }]
+                : [{ address: '127.0.0.1', family: 4 }]
+        }
+        return []
+    }
+
+    const fedStrict = new Federation({
+        chain,
+        credentialManager: credMgr,
+        peersStorePath: dnsTestDir,
+        allowPrivatePeers: false,
+        requireTlsPeers: true,
+        dnsLookup: mockRebindLookup
+    })
+    t.after(() => fedStrict.stop())
+
+    const blockedUrls = [
+        'ws://93.184.216.34:3000/signaling', // ws:// disallowed under requireTlsPeers
+        'wss://169.254.169.254/latest/meta-data',
+        'wss://127.0.0.1:3000/signaling',
+        'wss://10.0.0.1:3000/signaling',
+        'wss://172.16.0.5:3000/signaling',
+        'wss://192.168.1.5:3000/signaling',
+        'wss://100.64.0.1:3000/signaling',
+        'wss://0.0.0.0:3000/signaling',
+        'wss://224.0.0.1:3000/signaling',
+        'wss://[::1]:3000/signaling',
+        'wss://[::ffff:7f00:1]:3000/signaling',
+        'wss://[::ffff:a9fe:a9fe]:3000/signaling',
+        'wss://[fe80::1]:3000/signaling',
+        'wss://[fc00::1]:3000/signaling',
+        'wss://localhost.:3000/signaling',
+        'wss://internal.service.local:3000/signaling',
+        'wss://mixed.attacker.example:3000/signaling',
+        'wss://metadata.attacker.example:3000/signaling',
+        'wss://ipv6mapped.attacker.example:3000/signaling'
+    ]
+
+    for (const url of blockedUrls) {
+        assert.equal(await fedStrict.resolveAndValidatePeerUrl(url), null, `Expected ${url} to be blocked`)
+    }
+
+    // DNS rebinding test: connectPeer resolves once to public IP 198.51.101.42 and pins socket lookup,
+    // never issuing a second lookup and never connecting to 127.0.0.1 trap server.
+    const fedRebind = new Federation({
+        chain,
+        credentialManager: credMgr,
+        peersStorePath: dnsTestDir,
+        allowPrivatePeers: false,
+        requireTlsPeers: false,
+        dnsLookup: mockRebindLookup
+    })
+    t.after(() => fedRebind.stop())
+
+    lookupCount = 0
+    const initiated = await fedRebind.connectPeer(`ws://rebind.attacker.example:${trapPort}/signaling`)
+    assert.equal(initiated, true)
+    assert.equal(lookupCount, 1, 'connectPeer must resolve DNS once and pin the validated IP')
+    await sleep(300)
+    assert.equal(trapHit, false, 'Pinned lookup must prevent TOCTOU DNS rebinding to 127.0.0.1')
+    fedRebind.stop()
 })

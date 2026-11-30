@@ -50,7 +50,7 @@ async function waitUntil(fn, timeoutMs = 10000, intervalMs = 150) {
     throw lastErr || new Error('waitUntil timed out')
 }
 
-function startServerInstance({ port, backbones = [], tempDir }) {
+function startServerInstance({ port, backbones = [], tempDir, env = {} }) {
     const publicUrl = `ws://127.0.0.1:${port}/signaling`
     const child = spawn(process.execPath, [SERVER_ENTRY], {
         cwd: tempDir,
@@ -61,7 +61,9 @@ function startServerInstance({ port, backbones = [], tempDir }) {
             PUBLIC_URL: publicUrl,
             BACKBONES: backbones.join(','),
             ALLOW_ORIGIN: '',
-            TOKEN_SECRET: 'test-secret-key'
+            TOKEN_SECRET: 'test-secret-key',
+            ADMIN_TOKEN: 'e2e-admin-token',
+            ...env
         },
         stdio: ['ignore', 'pipe', 'pipe']
     })
@@ -79,6 +81,32 @@ function startServerInstance({ port, backbones = [], tempDir }) {
         child,
         getStderr: () => stderr
     }
+}
+
+async function authorizePeerOnNode(baseUrl, peerNodeId) {
+    const res = await fetch(`${baseUrl}/api/peers/authorize`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer e2e-admin-token'
+        },
+        body: JSON.stringify({ nodeId: peerNodeId })
+    })
+    assert.equal(res.status, 200)
+    return res.json()
+}
+
+async function connectPeerOnNode(baseUrl, peerWsUrl) {
+    const res = await fetch(`${baseUrl}/api/peers`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer e2e-admin-token'
+        },
+        body: JSON.stringify({ url: peerWsUrl })
+    })
+    assert.equal(res.status, 202)
+    return res.json()
 }
 
 async function stopServerInstance(instance) {
@@ -208,7 +236,7 @@ test('E2E: 3-node federation, blockchain replication, challenge-response auth, S
     fs.mkdirSync(dir3)
 
     const s1 = startServerInstance({ port: 3101, tempDir: dir1 })
-    const s2 = startServerInstance({ port: 3102, backbones: ['ws://127.0.0.1:3101/signaling'], tempDir: dir2 })
+    let s2 = null
     let s3 = null
 
     t.after(async () => {
@@ -220,13 +248,19 @@ test('E2E: 3-node federation, blockchain replication, challenge-response auth, S
         fs.rmSync(tmpBase, { recursive: true, force: true })
     })
 
-    // 1. Wait for Node 1 and Node 2 to boot and converge chains
-    const [h1, h2] = await Promise.all([
-        waitForHealth(s1.httpUrl),
-        waitForHealth(s2.httpUrl)
-    ])
+    // 1. Wait for Node 1 and Node 2 to boot, authorize peers mutually, and converge chains
+    const h1 = await waitForHealth(s1.httpUrl)
+    s2 = startServerInstance({
+        port: 3102,
+        tempDir: dir2,
+        env: { ALLOWED_PEER_IDS: h1.nodeId }
+    })
+    const h2 = await waitForHealth(s2.httpUrl)
     assert.equal(h1.status, 'ok')
     assert.equal(h2.status, 'ok')
+
+    await authorizePeerOnNode(s1.httpUrl, h2.nodeId)
+    await connectPeerOnNode(s2.httpUrl, s1.wsUrl)
 
     await waitUntil(async () => {
         const c1 = await fetch(`${s1.httpUrl}/api/chain`).then(r => r.json())
@@ -360,8 +394,17 @@ test('E2E: 3-node federation, blockchain replication, challenge-response auth, S
     assert.ok(verifyBody.token)
 
     // 5. Start Node 3 pointing ONLY to Node 1 -> verifies peer discovery of Node 2 + full ledger sync
-    s3 = startServerInstance({ port: 3103, backbones: ['ws://127.0.0.1:3101/signaling'], tempDir: dir3 })
-    await waitForHealth(s3.httpUrl)
+    s3 = startServerInstance({
+        port: 3103,
+        tempDir: dir3,
+        env: { ALLOWED_PEER_IDS: `${h1.nodeId},${h2.nodeId}` }
+    })
+    const h3 = await waitForHealth(s3.httpUrl)
+    await Promise.all([
+        authorizePeerOnNode(s1.httpUrl, h3.nodeId),
+        authorizePeerOnNode(s2.httpUrl, h3.nodeId)
+    ])
+    await connectPeerOnNode(s3.httpUrl, s1.wsUrl)
 
     await waitUntil(async () => {
         const peers3 = await fetch(`${s3.httpUrl}/api/peers`).then(r => r.json())
@@ -496,7 +539,7 @@ test('Frontend SDK (AuthChainClient): full browser flow across two federated ser
     fs.mkdirSync(dir2)
 
     const s1 = startServerInstance({ port: 3111, tempDir: dir1 })
-    const s2 = startServerInstance({ port: 3112, backbones: ['ws://127.0.0.1:3111/signaling'], tempDir: dir2 })
+    let s2 = null
 
     // Provide browser globals expected by public/authchain-client.js
     const prevGlobals = {
@@ -520,7 +563,16 @@ test('Frontend SDK (AuthChainClient): full browser flow across two federated ser
         fs.rmSync(tmpBase, { recursive: true, force: true })
     })
 
-    await Promise.all([waitForHealth(s1.httpUrl), waitForHealth(s2.httpUrl)])
+    const h1 = await waitForHealth(s1.httpUrl)
+    s2 = startServerInstance({
+        port: 3112,
+        tempDir: dir2,
+        env: { ALLOWED_PEER_IDS: h1.nodeId }
+    })
+    const h2 = await waitForHealth(s2.httpUrl)
+    await authorizePeerOnNode(s1.httpUrl, h2.nodeId)
+    await connectPeerOnNode(s2.httpUrl, s1.wsUrl)
+
     await waitUntil(async () => {
         const c1 = await fetch(`${s1.httpUrl}/api/chain`).then(r => r.json())
         const c2 = await fetch(`${s2.httpUrl}/api/chain`).then(r => r.json())
@@ -607,7 +659,7 @@ test('Portal, Site B signed comments, E2EE P2P Messenger (presence + callRequest
     fs.mkdirSync(dir2)
 
     const s1 = startServerInstance({ port: 3121, tempDir: dir1 })
-    const s2 = startServerInstance({ port: 3122, backbones: ['ws://127.0.0.1:3121/signaling'], tempDir: dir2 })
+    let s2 = null
 
     const prevGlobals = {
         WebSocket: globalThis.WebSocket,
@@ -630,7 +682,16 @@ test('Portal, Site B signed comments, E2EE P2P Messenger (presence + callRequest
         fs.rmSync(tmpBase, { recursive: true, force: true })
     })
 
-    await Promise.all([waitForHealth(s1.httpUrl), waitForHealth(s2.httpUrl)])
+    const h1 = await waitForHealth(s1.httpUrl)
+    s2 = startServerInstance({
+        port: 3122,
+        tempDir: dir2,
+        env: { ALLOWED_PEER_IDS: h1.nodeId }
+    })
+    const h2 = await waitForHealth(s2.httpUrl)
+    await authorizePeerOnNode(s1.httpUrl, h2.nodeId)
+    await connectPeerOnNode(s2.httpUrl, s1.wsUrl)
+
     await waitUntil(async () => {
         const c1 = await fetch(`${s1.httpUrl}/api/chain`).then(r => r.json())
         const c2 = await fetch(`${s2.httpUrl}/api/chain`).then(r => r.json())
