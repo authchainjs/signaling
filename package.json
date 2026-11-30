@@ -1,31 +1,32 @@
+
 {
-  "name": "authchainjs-signaling",
-  "private": true,
-  "version": "0.1.0",
-  "description": "WebRTC WebSocket Signaling Server",
-  "type": "commonjs",
-  "main": "index.js",
-  "scripts": {
-    "start": "node index.js",
-    "dev": "node index.js",
-    "test": "node --test test/e2e.test.js test/security.test.js",
-    "build": "node --check index.js && node --check lib/index.js && node --check lib/zip/index.js",
-    "lint": "node --check index.js && node --check public/authchain-client.js && node --check portal/sdk/authchain.js && node --check portal/wallet-store.js && node --check lib/index.js && node --check lib/zip/index.js && node --check lib/authchallenge/index.js && node --check lib/blockchain/index.js && node --check lib/blockstore/index.js && node --check lib/connectionguard/index.js && node --check lib/credential/index.js && node --check lib/federation/index.js && node --check lib/nodewebrtc/index.js && node --check lib/sha256/index.js && node --check lib/store/index.js && node --check lib/tokenaccess/index.js && node --check lib/utils/index.js && node --check lib/webcrypto/index.js"
-  },
-  "keywords": [
-    "authchainjs",
-    "signaling",
-    "crypto",
-    "socket"
-  ],
-  "license": "MIT",
-  "dependencies": {
-    "@roamhq/wrtc": "^0.10.0",
-    "dotenv": "^17.2.3",
-    "jsonwebtoken": "^9.0.3",
-    "ws": "^8.23.1"
-  },
-  "engines": {
-    "node": ">=20.0.0"
-  }
+    "name": "authchainjs-signaling",
+    "private": true,
+    "version": "0.1.0",
+    "description": "WebRTC WebSocket Signaling Server",
+    "type": "commonjs",
+    "main": "index.js",
+    "scripts": {
+        "start": "node index.js",
+        "dev": "node index.js",
+        "test": "node --test test/e2e.test.js test/security.test.js",
+        "check": "node --check index.js && node --check lib/index.js && node --check lib/zip/index.js",
+        "lint": "node --check index.js && node --check public/authchain-client.js && node --check portal/sdk/authchain.js && node --check portal/wallet-store.js && node --check lib/index.js && node --check lib/zip/index.js && node --check lib/authchallenge/index.js && node --check lib/blockchain/index.js && node --check lib/blockstore/index.js && node --check lib/connectionguard/index.js && node --check lib/credential/index.js && node --check lib/federation/index.js && node --check lib/nodewebrtc/index.js && node --check lib/sha256/index.js && node --check lib/store/index.js && node --check lib/tokenaccess/index.js && node --check lib/utils/index.js && node --check lib/webcrypto/index.js"
+    },
+    "keywords": [
+        "authchainjs",
+        "signaling",
+        "crypto",
+        "socket"
+    ],
+    "license": "MIT",
+    "dependencies": {
+        "@roamhq/wrtc": "^0.10.0",
+        "dotenv": "^17.2.3",
+        "jsonwebtoken": "^9.0.3",
+        "ws": "^8.23.1"
+    },
+    "engines": {
+        "node": ">=20.0.0"
+    }
 }
