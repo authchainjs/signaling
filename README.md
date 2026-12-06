@@ -1,26 +1,394 @@
-# AuthChainJS Signaling
+# [AuthChainJS Signaling](https://github.com/authchainjs/signaling)
 
-AuthChainJS Signaling is a distributed server for **blockchain-based cryptographic authentication**, **WebSocket signaling**, and **peer-to-peer communication through WebRTC (`RTCDataChannel`)**.
+AuthChainJS Signaling is a standalone distributed server for **cryptographic identity authentication**, **WebSocket-based WebRTC signaling**, **online presence**, and **federated blockchain replication**.
 
-Each user generates their own cryptographic key pair (**ECDSA P-256**) in the browser. Only the public key coordinates (`x`, `y`) are registered on the blockchain. Authentication is performed through single-use cryptographic challenges signed with the user's private key. Private keys are never transmitted to the server, and traditional passwords are not required by the authentication protocol.
+The server maintains a blockchain ledger containing public identity keys and node credentials. Users register ECDSA P-256 public keys and authenticate by signing single-use cryptographic challenges. Private user keys remain client-side and are never sent to the server.
 
-Multiple signaling servers can connect through a distributed federation network, allowing blockchain replication and WebRTC signaling between users connected to different nodes.
+Multiple Signaling nodes can establish mutually authenticated federation connections. Connected nodes replicate ledger blocks and exchange signaling, room, and presence events, allowing users connected to different nodes to communicate through the same network.
+
+This repository contains the server and its runtime libraries. It does not require a wallet, browser SDK, portal, or another AuthChainJS application to run.
 
 ---
 
-## 1. Requirements and Installation
+## 1. Project Overview
 
-### Requirements
+The server provides the infrastructure required to:
 
-- **Node.js:** `>= 20.0.0` (tested with Node.js 22).
-- Persistent local filesystem storage.
-- Network access for HTTP, WebSocket, and peer-to-peer communication.
+- Register public identity keys on a local blockchain ledger.
+- Verify ownership of registered keys through challenge-response authentication.
+- Issue short-lived authentication tokens after successful signature verification.
+- Accept authenticated WebSocket connections from users.
+- Relay WebRTC session descriptions and ICE candidates between users.
+- Manage signaling rooms and online presence.
+- Connect independent Signaling nodes through a federated network.
+- Replicate blockchain blocks and exchange federated room, signaling, and presence events.
+- Persist node credentials, ledger data, and federation peer configuration on the local filesystem.
 
-### Installation
+The server does not create or store users' private identity keys. Client applications are responsible for generating and protecting those keys and for signing the challenges issued by the server.
 
-Clone the repository and install its dependencies:
+## 2. Main Features
+
+### Cryptographic Identity
+
+- ECDSA using the P-256 curve.
+- Public-key registration with proof of ownership.
+- Registration challenges with configurable Proof-of-Work difficulty.
+- Single-use authentication challenges.
+- Signature verification against public keys stored in the ledger.
+- Short-lived JWT issuance after successful authentication.
+
+### Blockchain Ledger
+
+- Local append-only identity ledger.
+- Fixed-format block validation and hash chaining.
+- Persistent block storage.
+- Identity lookup by blockchain identifier or block index.
+- Block replication between federated nodes.
+
+### WebSocket Signaling
+
+- Authenticated user connections.
+- WebRTC offer, answer, and ICE candidate relay.
+- Room creation and removal.
+- Direct call invitation, acceptance, and rejection signaling.
+- Connection heartbeat and authentication timeout.
+- Origin restrictions and connection-level controls.
+
+### Federation
+
+- Multiple independent Signaling nodes.
+- Mutual cryptographic authentication between nodes.
+- Configurable peer authorization.
+- Ledger synchronization and block propagation.
+- Federated room discovery and signaling relay.
+- Presence propagation across connected nodes.
+- Persisted peer configuration and automatic reconnection.
+
+### Presence
+
+- Explicit user opt-in to announce online status.
+- Individual and bulk presence queries.
+- Local presence updates.
+- Federated presence propagation.
+
+## 3. Architecture
+
+The server is organized around a small HTTP and WebSocket entry point and independent internal libraries.
+
+| Component | Responsibility |
+| --- | --- |
+| `index.js` | HTTP API, WebSocket server, user signaling, presence, and federation orchestration. |
+| `lib/authchallenge/` | Public-key registration, Proof-of-Work validation, challenge issuance, and signature verification. |
+| `lib/blockchain/` | Blockchain construction, block validation, indexing, and ledger operations. |
+| `lib/blockstore/` | Persistent block storage and ledger file management. |
+| `lib/connectionguard/` | WebSocket origin checks, peer connection admission, and IP blocking. |
+| `lib/credential/` | Node cryptographic identity, encrypted private credential storage, and initialization. |
+| `lib/federation/` | Peer management, mutual authentication, ledger replication, and federated events. |
+| `lib/sha256/` | SHA-256 hashing utilities. |
+| `lib/store/` | JSON-backed local persistence. |
+| `lib/tokenaccess/` | Temporary WebSocket access-token handling. |
+| `lib/utils/` | Shared utility functions. |
+| `lib/webcrypto/` | Cryptographic operations based on Node.js Web Crypto capabilities. |
+
+The HTTP and WebSocket server uses the `ws` package. The runtime is implemented in Node.js and does not require a native Node WebRTC peer-connection package: WebRTC negotiation is relayed between connected clients.
+
+## 4. Requirements
+
+- **Node.js:** version 20 or later.
+- **npm:** installed with Node.js.
+- **Persistent filesystem:** required for the ledger, node credentials, and federation configuration.
+- **Network access:** HTTP and WebSocket connectivity; peer-to-peer media/data connectivity is negotiated by the connected clients.
+- **Production deployment:** a public HTTPS/WSS endpoint and persistent storage.
+
+The server uses the local filesystem for persistent state. A deployment environment with an ephemeral filesystem can lose its ledger, node credentials, and saved peer configuration when the instance is replaced or restarted.
+
+## 5. Installation and Startup
+
+Clone the repository:
 
 ```bash
 git clone https://github.com/authchainjs/signaling.git
 cd signaling
+```
+
+Install the dependencies:
+
+```bash
 npm install
+```
+
+Start the server:
+
+```bash
+npm start
+```
+
+The default listener is:
+
+```text
+http://0.0.0.0:3000
+```
+
+The server exposes its health information at `/` and `/health`. The WebSocket endpoint is available at `/signaling`.
+
+For local development, the equivalent command is:
+
+```bash
+npm run dev
+```
+
+## 6. Configuration
+
+Configuration is provided through environment variables. A `.env` file can be used because the server loads environment variables with `dotenv`.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `3000` | HTTP server port. |
+| `HOST` | `0.0.0.0` | Network interface used by the HTTP server. |
+| `NODE_ENV` | — | Set to `production` to enable production federation requirements. |
+| `PUBLIC_URL` | — | Public WebSocket URL of this node, normally a `wss://` URL in production. |
+| `ALLOW_ORIGIN` | unrestricted | Comma-separated list of allowed browser origins. |
+| `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` and `X-Real-IP` headers when behind a trusted reverse proxy. |
+| `TOKEN_SECRET` | generated at startup | Secret used for temporary WebSocket access tokens and authentication JWTs. Set a stable secret when tokens must remain verifiable across restarts. |
+| `ADMIN_TOKEN` | — | Bearer token required by administrative peer-management endpoints. |
+| `WS_MAX_PAYLOAD` | `2097152` | Maximum WebSocket message payload in bytes. |
+| `HANDSHAKE_TIMEOUT_MS` | `15000` | WebSocket authentication and peer-handshake timeout in milliseconds. |
+| `REGISTER_POW_DIFFICULTY` | `4` | Registration Proof-of-Work difficulty. The effective value is limited to the range 0–8. |
+| `REGISTER_RATE_LIMIT` | `30` | Registration request limit per IP within a rolling minute. |
+| `CREDENTIAL_SECRET` | — | Secret used to encrypt the node's private credentials at rest. Required in production unless `FINGERPRINT` is provided. |
+| `FINGERPRINT` | generated | Node fingerprint; also used as the at-rest encryption secret when `CREDENTIAL_SECRET` is not set. Use a stable value to preserve access to encrypted credentials. |
+| `BACKBONES` | — | Comma-separated WebSocket URLs of federation nodes to connect to. |
+| `ALLOWED_PEER_IDS` | — | Comma-separated node identity IDs allowed by the local federation configuration. |
+| `REQUIRE_TLS_PEERS` | `false` outside production | Require secure WebSocket URLs for federation peers. Production always requires TLS. |
+| `ALLOW_PRIVATE_PEERS` | `true` outside production | Allow private-network federation targets. Production disables private peers. |
+| `REQUIRE_PEER_AUTHORIZATION` | `true` | Require explicit authorization before accepting a federation peer. Production always requires authorization. |
+
+### Production configuration
+
+At minimum, configure stable secrets and the public node URL:
+
+```env
+NODE_ENV=production
+PORT=3000
+HOST=0.0.0.0
+PUBLIC_URL=wss://signaling.example.com
+TOKEN_SECRET=replace-with-a-long-random-secret
+CREDENTIAL_SECRET=replace-with-a-different-long-random-secret
+ADMIN_TOKEN=replace-with-an-administrative-token
+ALLOW_ORIGIN=https://your-application.example.com
+BACKBONES=wss://another-node.example.com/signaling
+```
+
+Use actual deployment URLs and independently generated secret values. Do not commit production secrets to the repository.
+
+In production, federation requires TLS, disallows private peer addresses, and requires peer authorization regardless of the corresponding development defaults.
+
+## 7. Persistent Data
+
+The server stores its state in local directories relative to the process working directory.
+
+| Path | Contents |
+| --- | --- |
+| `files/ledger/` | Blockchain ledger blocks. |
+| `security/credential.json` | Encrypted node credential material and node identity metadata. |
+| `security/.credential-key` | Locally generated development encryption secret when neither `CREDENTIAL_SECRET` nor `FINGERPRINT` is supplied. |
+| `security/peers.json` | Persisted federation peer URLs. |
+| `security/authorized-peers.json` | Persisted authorized federation node IDs. |
+
+These directories are created by the server when required. They must remain writable and persistent across deployments.
+
+Back up the ledger and the security directory together. The encrypted node credentials depend on the configured at-rest secret; losing that secret can make the stored private credentials unusable. In production, provide `CREDENTIAL_SECRET` or a stable `FINGERPRINT` through the deployment environment.
+
+## 8. HTTP API
+
+All endpoints return JSON. The server responds to CORS preflight requests with `OPTIONS`.
+
+### Health and ledger
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/` | Server health and node status. |
+| `GET` | `/health` | Same health response as the root endpoint. |
+| `GET` | `/api/chain` | Ledger length, hashes, and parsed block information. |
+
+### Identity registration and authentication
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET`, `POST` | `/api/keys/challenge` | Issue a registration challenge containing a salt, difficulty, and expiration. |
+| `POST` | `/api/keys` | Register a public ECDSA P-256 key after Proof-of-Work and ownership-signature validation. |
+| `GET` | `/api/keys/:idOrIndex` | Look up a registered public key by identity ID or block index. |
+| `POST` | `/api/auth/challenge` | Issue a single-use authentication challenge for a registered identity. |
+| `POST` | `/api/auth/verify` | Verify the challenge signature and return the authentication result. |
+
+The registration endpoint accepts public key coordinates as `x` and `y`, or as `publicKey.x` and `publicKey.y`. The registration request also requires `challengeId`, `nonce`, and `signature`.
+
+The authentication challenge request identifies the registered identity using the lookup fields supported by the challenge manager. The verification request contains `challengeId` and `signature`.
+
+### Federation peer management
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/peers` | Return inbound and outbound federation peer status. |
+| `POST` | `/api/peers` | Validate and initiate a connection to a federation peer. |
+| `POST` | `/api/peers/authorize` | Authorize one or more peer node IDs. |
+| `POST` | `/api/peers/revoke` | Revoke authorization for a peer node ID. |
+| `DELETE` | `/api/peers/authorize` | Revoke authorization for a peer node ID. |
+
+Peer authorization, revocation, and dynamic peer connection require the HTTP header:
+
+```http
+Authorization: Bearer ADMIN_TOKEN
+```
+
+The authorization request accepts either `nodeId` or an array of `nodeIds`. Revocation accepts `nodeId`. Dynamic connection accepts a peer WebSocket `url`.
+
+### Rooms and presence
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/rooms` | List active local and federated signaling rooms. |
+| `GET` | `/api/presence/:id` | Check the announced online status of one identity. |
+| `POST` | `/api/presence` | Check the announced online status of multiple identity IDs. |
+
+The bulk presence endpoint accepts a JSON body containing an `ids` array.
+
+## 9. WebSocket Protocol
+
+The WebSocket endpoint is:
+
+```text
+ws://HOST:PORT/signaling
+```
+
+Use `wss://` when connecting through a TLS-enabled production endpoint.
+
+The server authenticates user sockets through the same blockchain-backed challenge-response mechanism exposed by the HTTP API. A client must register or identify its public key, request an authentication challenge, sign the challenge with its private key, and submit the signature for verification before sending user signaling messages.
+
+### Client authentication actions
+
+| Action | Purpose |
+| --- | --- |
+| `registerChallenge` | Request a one-time registration challenge. |
+| `registerKey` | Submit public key coordinates, proof-of-work nonce, challenge ID, and ownership signature. |
+| `challenge` | Request an authentication challenge for a registered identity. |
+| `verify` | Submit the signature for the issued authentication challenge. |
+| `setPresence` | Enable or disable public online presence for the authenticated identity. |
+| `checkPresence` | Request a presence snapshot for a list of identity IDs. |
+
+Responses use corresponding action names such as `registerChallengeIssued`, `registerKeyResult`, `challengeIssued`, `verifyResult`, `presenceAck`, and `presenceSnapshot`. Errors are returned through action-specific error responses.
+
+### Signaling messages
+
+Authenticated user sockets can exchange signaling payloads containing:
+
+- `sdpOffer` — WebRTC session offer.
+- `answerSdp` — WebRTC session answer.
+- `candidate` — ICE candidate.
+- `callRequest` — direct call invitation.
+- `callAccept` — direct call acceptance.
+- `callReject` — direct call rejection.
+- `createOffer` — announce a signaling room.
+
+Direct signaling messages include a `target` identity. The server derives the sender identity from the authenticated socket rather than trusting a client-supplied sender ID. Messages are delivered locally or forwarded through the federation network when the destination belongs to another node.
+
+The server relays WebRTC negotiation data; the peer-to-peer connection itself is established by the clients.
+
+## 10. Federation
+
+A node can connect to other Signaling nodes using the `BACKBONES` environment variable or the administrative `POST /api/peers` endpoint.
+
+Federation connections use a dedicated peer protocol with cryptographic node authentication. Depending on the configured authorization policy, a peer must also be explicitly authorized. Connected peers exchange node and ledger state, synchronize missing blocks, and propagate new blocks.
+
+Federation also relays:
+
+- Signaling room creation and removal.
+- WebRTC signaling payloads addressed to users on another node.
+- Announced user presence changes.
+
+Peer URLs are validated before connection. Production federation requires secure WebSocket transport and rejects private-network peer addresses.
+
+## 11. Security Model
+
+The server applies several controls at different layers:
+
+- Public identity registration requires proof-of-work and proof of private-key ownership.
+- Authentication challenges are single-use and expire.
+- User authentication signatures are verified against public keys in the blockchain.
+- Private identity keys are not transmitted to the server.
+- Node private credentials are encrypted before being persisted.
+- Production startup requires an at-rest credential secret.
+- Administrative peer-management routes require a bearer token.
+- WebSocket connections can be restricted by origin.
+- Unauthenticated sockets are subject to handshake timeouts and connection controls.
+- Federation peers use mutual cryptographic authentication and authorization.
+- Production federation requires TLS and rejects private peer addresses.
+- WebSocket message size and registration request rates are configurable.
+
+Deploy the server behind a correctly configured HTTPS/WSS reverse proxy when TLS is terminated outside the Node.js process. Set `TRUST_PROXY=true` only when the server is behind a trusted proxy that overwrites forwarding headers.
+
+## 12. Development and Validation
+
+Check JavaScript syntax across the server and runtime libraries:
+
+```bash
+npm run check
+```
+
+Start the development server:
+
+```bash
+npm run dev
+```
+
+The repository's runtime entry point is `index.js`. The `check` script validates the retained server and library source files. Automated test suites and demonstration applications are not part of this repository's runtime distribution.
+
+## 13. Project Structure
+
+```text
+signaling/
+├── index.js
+├── package.json
+├── LICENSE
+├── README.md
+├── lib/
+│   ├── authchallenge/
+│   ├── blockchain/
+│   ├── blockstore/
+│   ├── connectionguard/
+│   ├── credential/
+│   ├── federation/
+│   ├── sha256/
+│   ├── store/
+│   ├── tokenaccess/
+│   ├── utils/
+│   ├── webcrypto/
+│   └── index.js
+└── .gitignore
+```
+
+Runtime data directories such as `files/` and `security/` are created as needed and are not source-code directories.
+
+## 14. License
+
+MIT License
+
+Copyright (c) 2018 - 2026 Lauro Moraes [[AKA Subversivo58]](https://github.com/subversivo58)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
