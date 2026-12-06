@@ -7,8 +7,6 @@
 require('dotenv').config()
 
 const crypto = require('node:crypto')
-const fs = require('node:fs')
-const path = require('node:path')
 const http = require('node:http')
 const { URL } = require('node:url')
 const { WebSocketServer, WebSocket } = require('ws')
@@ -76,18 +74,6 @@ const {
     AuthChallenge,
     Federation
 } = require('./lib')
-const { buildZipBuffer, collectDirectoryEntries } = require('./lib/zip/')
-
-const MIME_TYPES = {
-    '.html': 'text/html; charset=utf-8',
-    '.js': 'application/javascript; charset=utf-8',
-    '.css': 'text/css; charset=utf-8',
-    '.json': 'application/json; charset=utf-8',
-    '.svg': 'image/svg+xml',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.webp': 'image/webp'
-}
 
 const TOKEN_SECRET = process.env.TOKEN_SECRET || crypto.randomBytes(32).toString('hex')
 const ConnectionGuard = new ConnGuard(process.env.ALLOW_ORIGIN, 900000, { trustProxy: TRUST_PROXY })
@@ -100,8 +86,7 @@ let runtimeState = {
     authChallenge: null,
     federation: null,
     rooms: {},
-    announcedOnline: new Set(),
-    demoComments: []
+    announcedOnline: new Set()
 }
 
 function sendJson(res, statusCode, payload, req) {
@@ -146,74 +131,6 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
     })
 }
 
-function serveStaticFromDir(res, rootDir, relSubPath) {
-    let cleaned = decodeURIComponent(relSubPath || '').replace(/^\/+/, '')
-    if (!cleaned || cleaned.endsWith('/')) {
-        cleaned += 'index.html'
-    }
-    const targetPath = path.resolve(rootDir, cleaned)
-    const resolvedRoot = path.resolve(rootDir)
-    if (targetPath !== resolvedRoot && !targetPath.startsWith(resolvedRoot + path.sep)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' })
-        res.end(JSON.stringify({ error: 'Forbidden' }))
-        return true
-    }
-    let fileToServe = targetPath
-    if (fs.existsSync(fileToServe) && fs.statSync(fileToServe).isDirectory()) {
-        fileToServe = path.join(fileToServe, 'index.html')
-    }
-    if (!fs.existsSync(fileToServe) || !fs.statSync(fileToServe).isFile()) {
-        return false
-    }
-    const ext = path.extname(fileToServe).toLowerCase()
-    res.writeHead(200, {
-        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-        'Access-Control-Allow-Origin': '*'
-    })
-    res.end(fs.readFileSync(fileToServe))
-    return true
-}
-
-function buildPackageZip(packageName) {
-    if (packageName === 'authchainjs-full-project.zip' || packageName === 'project.zip') {
-        const excludeNames = new Set(['node_modules', '.git', 'security', 'files', '.env', 'metadata.json', 'bun.lock'])
-        const entries = collectDirectoryEntries(__dirname, '', excludeNames)
-        return buildZipBuffer(entries)
-    }
-    if (packageName === 'authchainjs-portal.zip') {
-        const entries = collectDirectoryEntries(path.join(__dirname, 'portal'))
-        return buildZipBuffer(entries)
-    }
-    if (packageName === 'site-b-example.zip') {
-        const entries = collectDirectoryEntries(path.join(__dirname, 'examples', 'site-b'))
-        return buildZipBuffer(entries)
-    }
-    if (packageName === 'plugaddin-example.zip') {
-        const entries = collectDirectoryEntries(path.join(__dirname, 'examples', 'plugaddin'))
-        return buildZipBuffer(entries)
-    }
-    if (packageName === 'signaling-server.zip') {
-        const entries = [
-            ...collectDirectoryEntries(path.join(__dirname, 'lib'), 'lib'),
-            ...collectDirectoryEntries(path.join(__dirname, 'public'), 'public'),
-            ...collectDirectoryEntries(path.join(__dirname, 'test'), 'test')
-        ]
-        const rootFiles = ['index.js', 'package.json', '.env.example', '.gitignore', 'README.md', 'LICENSE', 'VERSIONING.md']
-        for (const file of rootFiles) {
-            const fullPath = path.join(__dirname, file)
-            if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
-                entries.push({
-                    name: file,
-                    data: fs.readFileSync(fullPath),
-                    mtime: fs.statSync(fullPath).mtime
-                })
-            }
-        }
-        return buildZipBuffer(entries)
-    }
-    return null
-}
-
 /**
  * SERVER LOGIC
  * HTTP server for REST auth/ledger/federation APIs and WebSockets (ws)
@@ -226,101 +143,6 @@ const server = http.createServer(async (req, res) => {
 
     const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
     const pathname = parsedUrl.pathname
-
-    if (req.method === 'GET' && (pathname === '/downloads' || pathname === '/downloads/')) {
-        const dlPath = path.join(__dirname, 'public', 'downloads.html')
-        try {
-            const htmlContent = fs.readFileSync(dlPath, 'utf8')
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-            res.end(htmlContent)
-        } catch (_) {
-            sendJson(res, 404, { error: 'Downloads page not found' }, req)
-        }
-        return
-    }
-
-    if (req.method === 'GET' && pathname.startsWith('/downloads/') && pathname.endsWith('.zip')) {
-        const zipName = path.basename(pathname)
-        const zipBuffer = buildPackageZip(zipName)
-        if (!zipBuffer) {
-            sendJson(res, 404, { error: 'ZIP package not found' }, req)
-            return
-        }
-        res.writeHead(200, {
-            'Content-Type': 'application/zip',
-            'Content-Disposition': `attachment; filename="${zipName}"`,
-            'Content-Length': String(zipBuffer.length),
-            'Cache-Control': 'no-store'
-        })
-        res.end(zipBuffer)
-        return
-    }
-
-    if (req.method === 'GET' && (pathname === '/portal' || pathname.startsWith('/portal/'))) {
-        if (pathname === '/portal') {
-            res.writeHead(302, { Location: '/portal/' })
-            res.end()
-            return
-        }
-        if (serveStaticFromDir(res, path.join(__dirname, 'portal'), pathname.slice('/portal/'.length))) {
-            return
-        }
-        sendJson(res, 404, { error: 'Portal file not found' }, req)
-        return
-    }
-
-    if (req.method === 'GET' && (pathname === '/examples/site-b' || pathname.startsWith('/examples/site-b/'))) {
-        if (pathname === '/examples/site-b') {
-            res.writeHead(302, { Location: '/examples/site-b/' })
-            res.end()
-            return
-        }
-        if (serveStaticFromDir(res, path.join(__dirname, 'examples', 'site-b'), pathname.slice('/examples/site-b/'.length))) {
-            return
-        }
-        sendJson(res, 404, { error: 'Site B example file not found' }, req)
-        return
-    }
-
-    if (req.method === 'GET' && (pathname === '/examples/plugaddin' || pathname.startsWith('/examples/plugaddin/'))) {
-        if (pathname === '/examples/plugaddin') {
-            res.writeHead(302, { Location: '/examples/plugaddin/' })
-            res.end()
-            return
-        }
-        if (serveStaticFromDir(res, path.join(__dirname, 'examples', 'plugaddin'), pathname.slice('/examples/plugaddin/'.length))) {
-            return
-        }
-        sendJson(res, 404, { error: 'PlugAddin example file not found' }, req)
-        return
-    }
-
-    if (req.method === 'GET' && (pathname === '/demo' || pathname === '/demo.html')) {
-        const demoPath = path.join(__dirname, 'public', 'demo.html')
-        try {
-            const htmlContent = fs.readFileSync(demoPath, 'utf8')
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-            res.end(htmlContent)
-        } catch (_) {
-            sendJson(res, 404, { error: 'Demo page not found' }, req)
-        }
-        return
-    }
-
-    if (req.method === 'GET' && (pathname === '/authchain-client.js' || pathname === '/sdk/authchain-client.js')) {
-        const sdkPath = path.join(__dirname, 'public', 'authchain-client.js')
-        try {
-            const sdkContent = fs.readFileSync(sdkPath, 'utf8')
-            res.writeHead(200, {
-                'Content-Type': 'application/javascript; charset=utf-8',
-                'Access-Control-Allow-Origin': '*'
-            })
-            res.end(sdkContent)
-        } catch (_) {
-            sendJson(res, 404, { error: 'Client SDK not found' }, req)
-        }
-        return
-    }
 
     if (req.method === 'GET' && (pathname === '/' || pathname === '/health')) {
         const peers = runtimeState.federation ? runtimeState.federation.getPeersStatus() : null
@@ -336,10 +158,7 @@ const server = http.createServer(async (req, res) => {
             lastBlockHash: runtimeState.chain ? runtimeState.chain.getLastBlockHash() : null,
             peersConnected: peers ? peers.outbound.filter(p => p.authenticated).length + peers.inbound.filter(p => p.authenticated).length : 0,
             roomsCount: Object.keys(runtimeState.rooms).length,
-            websocketPath: '/signaling',
-            clientSdk: '/authchain-client.js',
-            portalUrl: '/portal/',
-            downloadsUrl: '/downloads'
+            websocketPath: '/signaling'
         }, req)
         return
     }
@@ -538,86 +357,6 @@ const server = http.createServer(async (req, res) => {
             return
         }
 
-        // GET /api/demo-comments?postId=... - list cryptographically verified comments (demo Site B backend)
-        if (req.method === 'GET' && pathname === '/api/demo-comments') {
-            const postId = parsedUrl.searchParams.get('postId') || ''
-            const items = postId
-                ? runtimeState.demoComments.filter(c => c.postId === postId)
-                : runtimeState.demoComments
-            sendJson(res, 200, { comments: items }, req)
-            return
-        }
-
-        // POST /api/demo-comments - verify comment + profile ECDSA signatures strictly against blockchain public key
-        if (req.method === 'POST' && pathname === '/api/demo-comments') {
-            const body = await readJsonBody(req)
-            if (!body.id || !body.postId || !body.payloadText || !body.commentSignature) {
-                sendJson(res, 400, { error: 'Missing id, postId, payloadText or commentSignature' }, req)
-                return
-            }
-            const commentCheck = await runtimeState.authChallenge.verifyIdentitySignature(
-                body.id,
-                body.payloadText,
-                body.commentSignature
-            )
-            if (!commentCheck.valid) {
-                sendJson(res, commentCheck.statusCode || 401, { error: commentCheck.error }, req)
-                return
-            }
-
-            let parsedPayload
-            try {
-                parsedPayload = JSON.parse(body.payloadText)
-            } catch (_) {
-                sendJson(res, 400, { error: 'payloadText must be valid JSON' }, req)
-                return
-            }
-
-            if (parsedPayload.postId !== body.postId || !parsedPayload.content) {
-                sendJson(res, 400, { error: 'Signed payload postId/content mismatch' }, req)
-                return
-            }
-
-            let verifiedProfile = { nickname: body.id.slice(0, 10) }
-            if (body.profileText && body.profileSignature) {
-                const profileCheck = await runtimeState.authChallenge.verifyIdentitySignature(
-                    body.id,
-                    body.profileText,
-                    body.profileSignature
-                )
-                if (!profileCheck.valid) {
-                    sendJson(res, profileCheck.statusCode || 401, { error: `Invalid profile signature: ${profileCheck.error}` }, req)
-                    return
-                }
-                try {
-                    const parsedProfilePkg = JSON.parse(body.profileText)
-                    if (parsedProfilePkg && parsedProfilePkg.profile) {
-                        verifiedProfile = parsedProfilePkg.profile
-                    }
-                } catch (_) {
-                    // keep fallback nickname
-                }
-            }
-
-            const record = {
-                commentId: `c_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-                postId: String(body.postId),
-                id: body.id,
-                block: commentCheck.identity.block,
-                content: String(parsedPayload.content).slice(0, 2000),
-                createdAt: parsedPayload.createdAt || new Date().toISOString(),
-                profile: verifiedProfile,
-                commentSignature: body.commentSignature,
-                verifiedOnChain: true
-            }
-            runtimeState.demoComments.push(record)
-            if (runtimeState.demoComments.length > 200) {
-                runtimeState.demoComments.shift()
-            }
-            sendJson(res, 201, { verified: true, comment: record }, req)
-            return
-        }
-
         sendJson(res, 404, { error: 'Not Found' }, req)
     } catch (err) {
         sendJson(res, err.statusCode || 400, { error: err.message || 'Bad Request' }, req)
@@ -762,8 +501,7 @@ const SignalingInitialize = (_credential, _fingerprint, _keys, chain) => {
         authChallenge,
         federation,
         rooms: Signaling.rooms,
-        announcedOnline,
-        demoComments: []
+        announcedOnline
     }
 
     // Pool list(s) creation (max 256 entries by pool)
