@@ -8,7 +8,10 @@
     "scripts": {
         "start": "node index.js",
         "dev": "node index.js",
-        "check": "node --check index.js && node --check lib/index.js && node --check lib/authchallenge/index.js && node --check lib/blockchain/index.js && node --check lib/blockstore/index.js && node --check lib/connectionguard/index.js && node --check lib/credential/index.js && node --check lib/federation/index.js && node --check lib/sha256/index.js && node --check lib/store/index.js && node --check lib/tokenaccess/index.js && node --check lib/utils/index.js && node --check lib/webcrypto/index.js"
+        "build": "npm run check",
+        "lint": "npm run check",
+        "test": "NODE_ENV=test node --test test/*.test.js",
+        "check": "node --check index.js && node --check lib/index.js && node --check lib/logger/index.js && node --check lib/authchallenge/index.js && node --check lib/blockchain/index.js && node --check lib/blockchain/mine-worker.js && node --check lib/blockstore/index.js && node --check lib/connectionguard/index.js && node --check lib/credential/index.js && node --check lib/federation/index.js && node --check lib/server/http.js && node --check lib/server/signaling.js && node --check lib/sha256/index.js && node --check lib/store/index.js && node --check lib/tokenaccess/index.js && node --check lib/utils/index.js && node --check lib/webcrypto/index.js"
     },
     "keywords": [
         "authchainjs",

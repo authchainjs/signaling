@@ -83,10 +83,12 @@ The server is organized around a small HTTP and WebSocket entry point and indepe
 | `lib/blockstore/` | Persistent block storage and ledger file management. |
 | `lib/connectionguard/` | WebSocket origin checks, peer connection admission, and IP blocking. |
 | `lib/credential/` | Node cryptographic identity, encrypted private credential storage, and initialization. |
-| `lib/federation/` | Peer management, mutual authentication, ledger replication, and federated events. |
+| `lib/federation/` | Peer management, mutual authentication, delta/chunked ledger replication, and federated events. |
+| `lib/logger/` | Structured JSON logger with configurable `LOG_LEVEL`. |
+| `lib/server/` | Modular HTTP API router and WebSocket signaling coordinator. |
 | `lib/sha256/` | SHA-256 hashing utilities. |
 | `lib/store/` | JSON-backed local persistence. |
-| `lib/tokenaccess/` | Temporary WebSocket access-token handling. |
+| `lib/tokenaccess/` | Temporary single-use WebSocket access-token handling. |
 | `lib/utils/` | Shared utility functions. |
 | `lib/webcrypto/` | Cryptographic operations based on Node.js Web Crypto capabilities. |
 
@@ -162,6 +164,12 @@ Configuration is provided through environment variables. A `.env` file can be us
 | `REQUIRE_TLS_PEERS` | `false` outside production | Require secure WebSocket URLs for federation peers. Production always requires TLS. |
 | `ALLOW_PRIVATE_PEERS` | `true` outside production | Allow private-network federation targets. Production disables private peers. |
 | `REQUIRE_PEER_AUTHORIZATION` | `true` | Require explicit authorization before accepting a federation peer. Production always requires authorization. |
+| `ALLOW_PEER_DISCOVERY` | `true` outside production | Allow absorbing and dialing newly discovered federation peer URLs automatically. |
+| `LOG_LEVEL` | `info` | Structured JSON log level (`debug`, `info`, `warn`, `error`, `silent`). |
+| `JWT_TTL` | `1h` | Lifetime for issued authentication JWTs (`jsonwebtoken` duration string). |
+| `HTTP_RATE_LIMIT` | `120` | Maximum HTTP requests per IP per minute on `/api/chain` and `/api/auth/*`. |
+| `MAX_WS_CONNECTIONS` | `2000` | Maximum concurrent WebSocket connections before returning `503`. |
+| `USER_MSG_RATE_LIMIT` | `200` | Maximum authenticated user WebSocket messages per 10-second window. |
 
 ### Production configuration
 
@@ -209,7 +217,7 @@ All endpoints return JSON. The server responds to CORS preflight requests with `
 | --- | --- | --- |
 | `GET` | `/` | Server health and node status. |
 | `GET` | `/health` | Same health response as the root endpoint. |
-| `GET` | `/api/chain` | Ledger length, hashes, and parsed block information. |
+| `GET` | `/api/chain` | Ledger length, hashes, and parsed blocks. Supports pagination via `?from=1&limit=100` (`limit` 1–1000). |
 
 ### Identity registration and authentication
 
@@ -219,7 +227,9 @@ All endpoints return JSON. The server responds to CORS preflight requests with `
 | `POST` | `/api/keys` | Register a public ECDSA P-256 key after Proof-of-Work and ownership-signature validation. |
 | `GET` | `/api/keys/:idOrIndex` | Look up a registered public key by identity ID or block index. |
 | `POST` | `/api/auth/challenge` | Issue a single-use authentication challenge for a registered identity. |
-| `POST` | `/api/auth/verify` | Verify the challenge signature and return the authentication result. |
+| `POST` | `/api/auth/verify` | Verify the challenge signature and return the authentication result and JWT. |
+| `POST` | `/api/auth/ws-token` | Exchange a Bearer JWT for a short-lived single-use WebSocket upgrade ticket. |
+| `POST` | `/api/auth/logout` | Revoke the active Bearer JWT (`jti`) until its expiration. |
 
 The registration endpoint accepts public key coordinates as `x` and `y`, or as `publicKey.x` and `publicKey.y`. The registration request also requires `challengeId`, `nonce`, and `signature`.
 
@@ -263,7 +273,7 @@ ws://HOST:PORT/signaling
 
 Use `wss://` when connecting through a TLS-enabled production endpoint.
 
-The server authenticates user sockets through the same blockchain-backed challenge-response mechanism exposed by the HTTP API. A client must register or identify its public key, request an authentication challenge, sign the challenge with its private key, and submit the signature for verification before sending user signaling messages.
+The server authenticates user sockets through the same blockchain-backed challenge-response mechanism exposed by the HTTP API, or directly on upgrade using `Authorization: Bearer <jwt>`, `Sec-WebSocket-Protocol: bearer, <jwt>`, or a single-use ticket from `POST /api/auth/ws-token`. When using challenge/verify over WebSocket, a client must register or identify its public key, request an authentication challenge, sign the challenge with its private key, and submit the signature for verification before sending user signaling messages.
 
 ### Client authentication actions
 
@@ -335,13 +345,19 @@ Check JavaScript syntax across the server and runtime libraries:
 npm run check
 ```
 
+Run the automated test suite:
+
+```bash
+npm test
+```
+
 Start the development server:
 
 ```bash
 npm run dev
 ```
 
-The repository's runtime entry point is `index.js`. The `check` script validates the retained server and library source files. Automated test suites and demonstration applications are not part of this repository's runtime distribution.
+The repository's runtime entry point is `index.js`. The `check` script validates JavaScript syntax across the server and library source files, and `npm test` executes the unit and integration suite in `test/suite.test.js`.
 
 ## 13. Project Structure
 
