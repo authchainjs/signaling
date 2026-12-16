@@ -39,6 +39,7 @@ package-lock.json
 /files/ledger
 
 # Local development
+/.env
 *.env
 *.dev
 
