@@ -216,10 +216,10 @@ In production, federation requires TLS and disallows private peer addresses. Fed
 | Path | Contents |
 | --- | --- |
 | `./data/files/ledger/` | Blockchain ledger blocks. The actual root is `./data/files/ledger/`. |
-| `./data/security/credential.json` | Encrypted node credential material and node identity metadata. The actual root is `./data/security/`. |
-| `/data/security/.credential-key` | Locally generated development encryption secret when neither `CREDENTIAL_SECRET` nor `FINGERPRINT` is supplied. |
-| `/data/security/peers.json` | Persisted federation peer URLs. |
-| `/data/security/authorized-peers.json` | Persisted administrative peer-authorization records. These records do not gate federation admission. |
+| `../data/security/credential.json` | Encrypted node credential material and node identity metadata. The actual root is `../data/security/`. |
+| `./data/security/.credential-key` | Locally generated development encryption secret when neither `CREDENTIAL_SECRET` nor `FINGERPRINT` is supplied. |
+| `./data/security/peers.json` | Persisted federation peer URLs. |
+| `./data/security/authorized-peers.json` | Persisted administrative peer-authorization records. These records do not gate federation admission. |
 
 These directories are created by the server when required. They must remain writable and persistent across deployments.
 
