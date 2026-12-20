@@ -58,7 +58,7 @@ The server does not create or store users' private identity keys. Client applica
 
 - Multiple independent Signaling nodes.
 - Mutual cryptographic authentication between nodes.
-- Configurable peer authorization.
+- Administrative peer authorization records and management endpoints (not required for federation admission).
 - Ledger synchronization and block propagation.
 - Federated room discovery and signaling relay.
 - Presence propagation across connected nodes.
@@ -133,6 +133,26 @@ http://0.0.0.0:3000
 
 The server exposes its health information at `/` and `/health`. The WebSocket endpoint is available at `/signaling`.
 
+Both health routes return the same JSON status object. Its current fields are:
+
+```json
+{
+    "status": "ok",
+    "service": "authchainjs-signaling",
+    "version": "0.1.0",
+    "ready": true,
+    "nodeId": "node-public-key-identifier",
+    "chainBlockId": "node-identity-block-id",
+    "blockLength": 1,
+    "lastBlockHash": "latest-block-hash-or-null",
+    "peersConnected": 0,
+    "roomsCount": 0,
+    "websocketPath": "/signaling"
+}
+```
+
+`nodeId` and `chainBlockId` are `null` until the node credentials are ready. The counts reflect the current ledger, authenticated federation connections, and active signaling rooms.
+
 For local development, the equivalent command is:
 
 ```bash
@@ -149,6 +169,7 @@ Configuration is provided through environment variables. A `.env` file can be us
 | `HOST` | `0.0.0.0` | Network interface used by the HTTP server. |
 | `NODE_ENV` | — | Set to `production` to enable production federation requirements. |
 | `PUBLIC_URL` | — | Public WebSocket URL of this node, normally a `wss://` URL in production. |
+| `DATA_DIR` | `/data` | Root directory for persistent ledger, node credentials, and federation peer data. Set this to the mounted persistent-volume path in the deployment environment. |
 | `ALLOW_ORIGIN` | unrestricted | Comma-separated list of allowed browser origins. |
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` and `X-Real-IP` headers when behind a trusted reverse proxy. |
 | `TOKEN_SECRET` | generated at startup | Secret used for temporary WebSocket access tokens and authentication JWTs. Set a stable secret when tokens must remain verifiable across restarts. |
@@ -160,10 +181,9 @@ Configuration is provided through environment variables. A `.env` file can be us
 | `CREDENTIAL_SECRET` | — | Secret used to encrypt the node's private credentials at rest. Required in production unless `FINGERPRINT` is provided. |
 | `FINGERPRINT` | generated | Node fingerprint; also used as the at-rest encryption secret when `CREDENTIAL_SECRET` is not set. Use a stable value to preserve access to encrypted credentials. |
 | `BACKBONES` | — | Comma-separated WebSocket URLs of federation nodes to connect to. |
-| `ALLOWED_PEER_IDS` | — | Comma-separated node identity IDs allowed by the local federation configuration. |
+| `ALLOWED_PEER_IDS` | — | Comma-separated node identity IDs exposed by the administrative peer-authorization registry. This list does not gate federation admission. |
 | `REQUIRE_TLS_PEERS` | `false` outside production | Require secure WebSocket URLs for federation peers. Production always requires TLS. |
 | `ALLOW_PRIVATE_PEERS` | `true` outside production | Allow private-network federation targets. Production disables private peers. |
-| `REQUIRE_PEER_AUTHORIZATION` | `true` | Require explicit authorization before accepting a federation peer. Production always requires authorization. |
 | `ALLOW_PEER_DISCOVERY` | `true` outside production | Allow absorbing and dialing newly discovered federation peer URLs automatically. |
 | `LOG_LEVEL` | `info` | Structured JSON log level (`debug`, `info`, `warn`, `error`, `silent`). |
 | `JWT_TTL` | `1h` | Lifetime for issued authentication JWTs (`jsonwebtoken` duration string). |
@@ -189,19 +209,19 @@ BACKBONES=wss://another-node.example.com/signaling
 
 Use actual deployment URLs and independently generated secret values. Do not commit production secrets to the repository.
 
-In production, federation requires TLS, disallows private peer addresses, and requires peer authorization regardless of the corresponding development defaults.
+In production, federation requires TLS and disallows private peer addresses. Federation admission is based on the mutual cryptographic peer handshake; a pre-approved node ID is not required.
 
 ## 7. Persistent Data
 
-The server stores its state in local directories relative to the process working directory.
+The server stores persistent state under `DATA_DIR`, which defaults to `/data`. Set `DATA_DIR` to the mounted persistent-volume root when deploying to a platform with persistent disks.
 
 | Path | Contents |
 | --- | --- |
-| `files/ledger/` | Blockchain ledger blocks. |
-| `security/credential.json` | Encrypted node credential material and node identity metadata. |
-| `security/.credential-key` | Locally generated development encryption secret when neither `CREDENTIAL_SECRET` nor `FINGERPRINT` is supplied. |
-| `security/peers.json` | Persisted federation peer URLs. |
-| `security/authorized-peers.json` | Persisted authorized federation node IDs. |
+| `/data/files/ledger/` | Blockchain ledger blocks. The actual root is `DATA_DIR/files/ledger/`. |
+| `/data/security/credential.json` | Encrypted node credential material and node identity metadata. The actual root is `DATA_DIR/security/`. |
+| `/data/security/.credential-key` | Locally generated development encryption secret when neither `CREDENTIAL_SECRET` nor `FINGERPRINT` is supplied. |
+| `/data/security/peers.json` | Persisted federation peer URLs. |
+| `/data/security/authorized-peers.json` | Persisted administrative peer-authorization records. These records do not gate federation admission. |
 
 These directories are created by the server when required. They must remain writable and persistent across deployments.
 
@@ -308,7 +328,7 @@ The server relays WebRTC negotiation data; the peer-to-peer connection itself is
 
 A node can connect to other Signaling nodes using the `BACKBONES` environment variable or the administrative `POST /api/peers` endpoint.
 
-Federation connections use a dedicated peer protocol with cryptographic node authentication. Depending on the configured authorization policy, a peer must also be explicitly authorized. Connected peers exchange node and ledger state, synchronize missing blocks, and propagate new blocks.
+Federation connections use the `authchainjs-peer-v1` protocol and mutually authenticate nodes cryptographically. A successful cryptographic peer handshake is sufficient for federation admission; peers do not need to be pre-approved by node ID. The administrative authorization endpoints remain available to manage the separate authorization registry, but that registry is not an admission requirement. Connected peers exchange node and ledger state, synchronize missing blocks, and propagate new blocks.
 
 Federation also relays:
 
@@ -331,7 +351,7 @@ The server applies several controls at different layers:
 - Administrative peer-management routes require a bearer token.
 - WebSocket connections can be restricted by origin.
 - Unauthenticated sockets are subject to handshake timeouts and connection controls.
-- Federation peers use mutual cryptographic authentication and authorization.
+- Federation peers use mutual cryptographic authentication. A pre-approved node ID is not required for admission.
 - Production federation requires TLS and rejects private peer addresses.
 - WebSocket message size and registration request rates are configurable.
 
