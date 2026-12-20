@@ -169,7 +169,6 @@ Configuration is provided through environment variables. A `.env` file can be us
 | `HOST` | `0.0.0.0` | Network interface used by the HTTP server. |
 | `NODE_ENV` | — | Set to `production` to enable production federation requirements. |
 | `PUBLIC_URL` | — | Public WebSocket URL of this node, normally a `wss://` URL in production. |
-| `DATA_DIR` | `/data` | Root directory for persistent ledger, node credentials, and federation peer data. Set this to the mounted persistent-volume path in the deployment environment. |
 | `ALLOW_ORIGIN` | unrestricted | Comma-separated list of allowed browser origins. |
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` and `X-Real-IP` headers when behind a trusted reverse proxy. |
 | `TOKEN_SECRET` | generated at startup | Secret used for temporary WebSocket access tokens and authentication JWTs. Set a stable secret when tokens must remain verifiable across restarts. |
@@ -213,12 +212,11 @@ In production, federation requires TLS and disallows private peer addresses. Fed
 
 ## 7. Persistent Data
 
-The server stores persistent state under `DATA_DIR`, which defaults to `/data`. Set `DATA_DIR` to the mounted persistent-volume root when deploying to a platform with persistent disks.
 
 | Path | Contents |
 | --- | --- |
-| `/data/files/ledger/` | Blockchain ledger blocks. The actual root is `DATA_DIR/files/ledger/`. |
-| `/data/security/credential.json` | Encrypted node credential material and node identity metadata. The actual root is `DATA_DIR/security/`. |
+| `./data/files/ledger/` | Blockchain ledger blocks. The actual root is `./data/files/ledger/`. |
+| `./data/security/credential.json` | Encrypted node credential material and node identity metadata. The actual root is `./data/security/`. |
 | `/data/security/.credential-key` | Locally generated development encryption secret when neither `CREDENTIAL_SECRET` nor `FINGERPRINT` is supplied. |
 | `/data/security/peers.json` | Persisted federation peer URLs. |
 | `/data/security/authorized-peers.json` | Persisted administrative peer-authorization records. These records do not gate federation admission. |
@@ -403,7 +401,7 @@ signaling/
 └── .gitignore
 ```
 
-Runtime data directories such as `files/` and `security/` are created as needed and are not source-code directories.
+Runtime data directories such as `data/files/` and `data/security/` are created as needed and are not source-code directories.
 
 ## 14. License
 
