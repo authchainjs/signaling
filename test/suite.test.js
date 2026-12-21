@@ -58,6 +58,21 @@ function solvePow(salt, x, y, difficulty) {
     }
 }
 
+function mineRawBlock(index, previousHash, x, y, timestamp, level = '02') {
+    const blockIndex = String(index).padStart(13, '0')
+    const normalizedTimestamp = timestamp.slice(0, 24).padEnd(24, '0')
+    for (let nonce = 0; nonce <= 99999; nonce += 1) {
+        const nonceText = String(nonce).padStart(5, '0')
+        const hash = crypto.createHash('sha256')
+            .update(blockIndex + previousHash + JSON.stringify([x, y]) + normalizedTimestamp + nonceText)
+            .digest('hex')
+        if (hash.startsWith('0'.repeat(Number(level)))) {
+            return blockIndex + previousHash + x + y + normalizedTimestamp + level + nonceText + hash
+        }
+    }
+    throw new Error('Unable to mine test block')
+}
+
 describe('Blockchain & BlockStore', () => {
     it('streams across multiple ledger files and slices blocks accurately', async () => {
         const dir = makeTempDir('ledger-')
@@ -83,6 +98,28 @@ describe('Blockchain & BlockStore', () => {
             // Reject invalid timestamp format in BlockValidator
             const badTsBlock = ids[0].slice(0, 163) + 'not-a-valid-timestamp!' + ids[0].slice(187)
             assert.equal(Blockchain.BlockValidator(badTsBlock, chain.genesis), false)
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
+    it('rejects incoming blocks that duplicate an existing X/Y identity', async () => {
+        const dir = makeTempDir('duplicate-key-')
+        try {
+            const chain = Blockchain({ path: dir, level: 2 })
+            const kp = await generateP256Identity()
+            const first = chain.addBlock([kp.x, kp.y])
+            const timestamp = new Date(Math.max(Date.now(), Date.parse(first.raw.slice(163, 187))))
+                .toISOString()
+                .slice(0, 24)
+            const duplicateRaw = mineRawBlock(2, first.h, kp.x, kp.y, timestamp)
+
+            assert.equal(Blockchain.BlockValidator(duplicateRaw, first.raw), duplicateRaw)
+            assert.equal(chain.checkChain([first.raw, duplicateRaw]), false)
+            assert.equal(chain.addBlock(duplicateRaw), false)
+            assert.equal(await chain.addBlockAsync(duplicateRaw), false)
+            assert.equal(chain.getLength(), 1)
+            assert.equal(chain.findByPublicKey(kp.x, kp.y).hash, first.h)
         } finally {
             fs.rmSync(dir, { recursive: true, force: true })
         }
@@ -164,6 +201,8 @@ describe('AuthChallenge, TokenAccess & ConnectionGuard', () => {
                 ip: '10.0.0.1'
             })
             assert.ok(registered.x && registered.y)
+
+            assert.equal(auth.createChallenge({ block: Number(registered.block) }), null)
 
             const loginChallenge = auth.createChallenge({ x: registered.x, y: registered.y })
             const loginSig = await signUtf8(kp.privateKey, loginChallenge.challenge)
@@ -485,6 +524,19 @@ describe('Store atomic replace & Federation chunked sync', () => {
 
             // 2. Auth + POST /api/auth/logout revocation
             const userBlock = chain.findByPublicKey(kps[0].x, kps[0].y)
+            const blockLookupRes = await fetch(`http://127.0.0.1:${port}/api/keys/${userBlock.index}`)
+            assert.equal(blockLookupRes.status, 200)
+            const blockLookupJson = await blockLookupRes.json()
+            assert.equal(blockLookupJson.publicKey.x, kps[0].x)
+            assert.equal(blockLookupJson.publicKey.y, kps[0].y)
+
+            const blockAuthRes = await fetch(`http://127.0.0.1:${port}/api/auth/challenge`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ block: Number(userBlock.index) })
+            })
+            assert.equal(blockAuthRes.status, 404)
+
             const chRes = await fetch(`http://127.0.0.1:${port}/api/auth/challenge`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
