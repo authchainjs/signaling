@@ -163,16 +163,17 @@ describe('AuthChallenge, TokenAccess & ConnectionGuard', () => {
                 signature: regSig,
                 ip: '10.0.0.1'
             })
-            assert.ok(registered.id)
+            assert.ok(registered.x && registered.y)
 
-            const loginChallenge = auth.createChallenge({ id: registered.id })
+            const loginChallenge = auth.createChallenge({ x: registered.x, y: registered.y })
             const loginSig = await signUtf8(kp.privateKey, loginChallenge.challenge)
             const verified = await auth.verifyChallenge(loginChallenge.challengeId, loginSig)
             assert.equal(verified.authenticated, true)
             assert.ok(verified.token)
 
             const jwtIdentity = auth.verifyToken(verified.token)
-            assert.equal(jwtIdentity.id, registered.id)
+            assert.equal(jwtIdentity.publicKey.x, registered.x)
+            assert.equal(jwtIdentity.publicKey.y, registered.y)
             assert.equal(auth.verifyToken('invalid.jwt.token'), null)
 
             // Reject malformed base64 and malformed DER signatures
@@ -181,7 +182,7 @@ describe('AuthChallenge, TokenAccess & ConnectionGuard', () => {
 
             // TokenAccess single-use verification
             const ta = new TokenAccess('test-jwt-secret', 5000)
-            const ticket = ta.generate(registered.id)
+            const ticket = ta.generate({ x: registered.x, y: registered.y })
             assert.ok(ta.valid(ticket.uuid, ticket.token))
             assert.equal(ta.valid(ticket.uuid, ticket.token), false)
         } finally {
@@ -205,7 +206,7 @@ describe('AuthChallenge, TokenAccess & ConnectionGuard', () => {
             const auth = new AuthChallenge(chain, 'ws-secret', { registerPowDifficulty: 1 })
             const kp = await generateP256Identity()
             const block = chain.addBlock([kp.x, kp.y])
-            const ch = auth.createChallenge({ id: block.h })
+            const ch = auth.createChallenge({ x: kp.x, y: kp.y })
             const sig = await signUtf8(kp.privateKey, ch.challenge)
             const verified = await auth.verifyChallenge(ch.challengeId, sig)
 
@@ -221,7 +222,8 @@ describe('AuthChallenge, TokenAccess & ConnectionGuard', () => {
                 guard.verify({ req, origin: req.headers.origin }, guard, ta, (ok) => resolve(ok), auth)
             })
             assert.equal(allowed, true)
-            assert.equal(req._jwtIdentity.id, block.h)
+            assert.equal(req._jwtIdentity.publicKey.x, kp.x)
+            assert.equal(req._jwtIdentity.publicKey.y, kp.y)
         } finally {
             fs.rmSync(dir, { recursive: true, force: true })
         }
@@ -237,13 +239,14 @@ describe('AuthChallenge, TokenAccess & ConnectionGuard', () => {
             })
             const kp = await generateP256Identity()
             const reg = await chain.addBlockAsync([kp.x, kp.y])
-            const ch = auth.createChallenge({ id: reg.h })
+            const ch = auth.createChallenge({ x: kp.x, y: kp.y })
             const sig = await signUtf8(kp.privateKey, ch.challenge)
             const verified = await auth.verifyChallenge(ch.challengeId, sig)
 
             assert.equal(verified.authenticated, true)
             assert.equal(verified.expiresIn, '15m')
-            assert.equal(auth.verifyToken(verified.token).id, reg.h)
+            assert.equal(auth.verifyToken(verified.token).publicKey.x, kp.x)
+            assert.equal(auth.verifyToken(verified.token).publicKey.y, kp.y)
 
             const revoked = auth.revokeToken(verified.token)
             assert.equal(revoked.revoked, true)
@@ -360,7 +363,8 @@ describe('Store atomic replace & Federation chunked sync', () => {
             // Connect user on A and announce presence + room before federation links
             const userKp = await generateP256Identity()
             const regRes = chainA.addBlock([userKp.x, userKp.y])
-            const ch = sigA.authChallenge.createChallenge({ id: regRes.h })
+            const userKey = `${userKp.x}.${userKp.y}`
+            const ch = sigA.authChallenge.createChallenge({ x: userKp.x, y: userKp.y })
             const chSig = await signUtf8(userKp.privateKey, ch.challenge)
             const authRes = await sigA.authChallenge.verifyChallenge(ch.challengeId, chSig)
 
@@ -384,16 +388,16 @@ describe('Store atomic replace & Federation chunked sync', () => {
 
             // Wait for handshake + chunked chain sync + state snapshot sync
             for (let i = 0; i < 30; i++) {
-                if (chainB.getLength() >= chainA.getLength() && stateB.rooms[regRes.h]) {
+                if (chainB.getLength() >= chainA.getLength() && stateB.rooms[userKey]) {
                     break
                 }
                 await new Promise(r => setTimeout(r, 100))
             }
 
             assert.ok(chainB.getLength() >= 6)
-            assert.ok(stateB.rooms[regRes.h])
-            assert.equal(stateB.rooms[regRes.h].isRemote, true)
-            assert.equal(sigB.federation.isUserOnlineRemotely(regRes.h), true)
+            assert.ok(stateB.rooms[userKey])
+            assert.equal(stateB.rooms[userKey].isRemote, true)
+            assert.equal(sigB.federation.isUserOnlineRemotely(userKey), true)
 
             wsUser.close()
         } finally {
@@ -484,7 +488,7 @@ describe('Store atomic replace & Federation chunked sync', () => {
             const chRes = await fetch(`http://127.0.0.1:${port}/api/auth/challenge`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: userBlock.hash })
+                body: JSON.stringify({ x: kps[0].x, y: kps[0].y })
             })
             assert.equal(chRes.status, 200)
             const chJson = await chRes.json()
@@ -700,9 +704,9 @@ describe('Store atomic replace & Federation chunked sync', () => {
             assert.ok(userBOnB, 'Fork-reconciled userB key must survive on B')
 
             // Cross-node WebRTC peerSignal relay between User A (on A) and User B (on B)
-            const chA = sigA.authChallenge.createChallenge({ id: userABlock.h })
+            const chA = sigA.authChallenge.createChallenge({ x: userAKp.x, y: userAKp.y })
             const authA = await sigA.authChallenge.verifyChallenge(chA.challengeId, await signUtf8(userAKp.privateKey, chA.challenge))
-            const chB = sigB.authChallenge.createChallenge({ id: userBOnB.hash })
+            const chB = sigB.authChallenge.createChallenge({ x: userBKp.x, y: userBKp.y })
             const authB = await sigB.authChallenge.verifyChallenge(chB.challengeId, await signUtf8(userBKp.privateKey, chB.challenge))
 
             const wsA = new WebSocket(`ws://127.0.0.1:${portA}/signaling`, ['bearer', authA.token])
@@ -726,13 +730,13 @@ describe('Store atomic replace & Federation chunked sync', () => {
             })
             wsA.send(JSON.stringify({
                 data: {
-                    target: userBOnB.hash,
+                    target: `${userBKp.x}.${userBKp.y}`,
                     sdpOffer: { type: 'offer', sdp: 'v=0\r\n' },
                     roomToken: 'cross-node-room'
                 }
             }))
             const relayed = await receivedSignal
-            assert.equal(relayed.from, userABlock.h)
+            assert.equal(relayed.from, `${userAKp.x}.${userAKp.y}`)
             assert.deepEqual(relayed.sdpOffer, { type: 'offer', sdp: 'v=0\r\n' })
 
             // Verify revokePeer drops the active peer connection immediately

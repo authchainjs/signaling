@@ -35,14 +35,16 @@ The server does not create or store users' private identity keys. Client applica
 - Registration challenges with configurable Proof-of-Work difficulty.
 - Single-use authentication challenges.
 - Signature verification against public keys stored in the ledger.
-- Short-lived JWT issuance after successful authentication.
+- Short-lived JWT issuance after successful authentication. The token carries the public key coordinates `x` and `y` as claims, and identity is always resolved from them.
+- A user's identity is the pair of P-256 public key coordinates `x` and `y`. It never depends on a block hash, block index, or chain position, so it stays the same across block re-mining and chain reorganizations. Coordinates are case-sensitive Base64URL and are never lowercased.
 
 ### Blockchain Ledger
 
 - Local append-only identity ledger.
 - Fixed-format block validation and hash chaining.
 - Persistent block storage.
-- Identity lookup by blockchain identifier or block index.
+- Identity lookup by public key coordinates `x` and `y`. Block indexes remain available as chain metadata, not as identities.
+- Each X/Y pair is accepted only once in the whole chain, including chains received from federated nodes.
 - Block replication between federated nodes.
 
 ### WebSocket Signaling
@@ -243,7 +245,7 @@ All endpoints return JSON. The server responds to CORS preflight requests with `
 | --- | --- | --- |
 | `GET`, `POST` | `/api/keys/challenge` | Issue a registration challenge containing a salt, difficulty, and expiration. |
 | `POST` | `/api/keys` | Register a public ECDSA P-256 key after Proof-of-Work and ownership-signature validation. |
-| `GET` | `/api/keys/:idOrIndex` | Look up a registered public key by identity ID or block index. |
+| `GET` | `/api/keys/:x.:y` | Look up a registered identity by its public key coordinates X and Y. Also accepts a block index for chain metadata. |
 | `POST` | `/api/auth/challenge` | Issue a single-use authentication challenge for a registered identity. |
 | `POST` | `/api/auth/verify` | Verify the challenge signature and return the authentication result and JWT. |
 | `POST` | `/api/auth/ws-token` | Exchange a Bearer JWT for a short-lived single-use WebSocket upgrade ticket. |
@@ -276,8 +278,8 @@ The authorization request accepts either `nodeId` or an array of `nodeIds`. Revo
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/rooms` | List active local and federated signaling rooms. |
-| `GET` | `/api/presence/:id` | Check the announced online status of one identity. |
-| `POST` | `/api/presence` | Check the announced online status of multiple identity IDs. |
+| `GET` | `/api/presence/:x.:y` | Check the announced online status of one identity, identified by its X and Y coordinates. |
+| `POST` | `/api/presence` | Check the announced online status of multiple identities, each identified by its X and Y coordinates. |
 
 The bulk presence endpoint accepts a JSON body containing an `ids` array.
 
