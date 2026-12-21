@@ -653,6 +653,11 @@ describe('Store atomic replace & Federation chunked sync', () => {
             assert.equal(prodFed.validatePeerUrl('wss://127.0.0.1/signaling'), null)
             assert.equal(prodFed.validatePeerUrl('wss://169.254.169.254/signaling'), null)
             assert.ok(prodFed.validatePeerUrl('wss://node.example.com/signaling'))
+            // Production federation endpoints used by the wallet and its deployed nodes.
+            assert.ok(prodFed.validatePeerUrl('wss://signaling-um.onrender.com/signaling'))
+            assert.ok(prodFed.validatePeerUrl('wss://dptrulazr7rr-production-t3m1ce63.us-central1.suga.run/signaling'))
+            assert.ok(prodFed.validatePeerUrl('wss://expert-orbit-p6x794pjj426jj5-3000.app.github.dev/signaling'))
+            assert.ok(prodFed.validatePeerUrl('wss://tfo6f8oi9abi-production-t3m1ce63.us-central1.suga.run/signaling'))
             prodFed.stop()
             fs.rmSync(prodTmpDir, { recursive: true, force: true })
             fs.rmSync(prodFedDir, { recursive: true, force: true })
