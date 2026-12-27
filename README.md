@@ -77,6 +77,8 @@ The server does not create or store users' private identity keys. Client applica
 
 The server is organized around a small HTTP and WebSocket entry point and independent internal libraries.
 
+[![Architecture diagram of authchainjs/signaling](https://gitdiagram.com/authchainjs/signaling/diagram.png)](https://gitdiagram.com/authchainjs/signaling?utm_source=readme&utm_medium=picture)
+
 | Component | Responsibility |
 | --- | --- |
 | `index.js` | HTTP API, WebSocket server, user signaling, presence, and federation orchestration. |
