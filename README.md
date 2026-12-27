@@ -169,8 +169,9 @@ Configuration is provided through environment variables. A `.env` file can be us
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP server port. |
 | `HOST` | `0.0.0.0` | Network interface used by the HTTP server. |
+| `DATA_DIR` | `./data` | Root directory for the blockchain ledger and security files. |
 | `NODE_ENV` | — | Set to `production` to enable production federation requirements. |
-| `PUBLIC_URL` | — | Public WebSocket URL of this node, normally a `wss://` URL in production. |
+| `PUBLIC_URL` | — | Public WebSocket URL advertised by this node, including the `/signaling` path when used by federation peers. |
 | `ALLOW_ORIGIN` | unrestricted | Comma-separated list of allowed browser origins. |
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` and `X-Real-IP` headers when behind a trusted reverse proxy. |
 | `TOKEN_SECRET` | generated at startup | Secret used for temporary WebSocket access tokens and authentication JWTs. Set a stable secret when tokens must remain verifiable across restarts. |
@@ -273,6 +274,15 @@ Authorization: Bearer ADMIN_TOKEN
 ```
 
 The authorization request accepts either `nodeId` or an array of `nodeIds`. Revocation accepts `nodeId`. Dynamic connection accepts a peer WebSocket `url`.
+
+The `GET /api/peers` response contains:
+
+- `selfNodeId`, `selfChainId`, and `selfUrl`: this node's identifier, credential block hash, and advertised WebSocket URL.
+- `requireTlsPeers`, `allowPrivatePeers`, and `requirePeerAuthorization`: the active federation policy flags.
+- `authorizedPeers`: the administrative authorization registry; it does not control federation admission.
+- `knownBackbones`: configured or persisted peer URLs.
+- `chainLength` and `lastBlockHash`: this node's current ledger summary.
+- `outbound` and `inbound`: arrays of outgoing and incoming peer connections. Each entry reports `url`, `nodeId`, `connected`, `authenticated`, and the peer's last reported `chainLength`. An inbound `url` can be `null` when the remote node has not announced a public URL.
 
 ### Rooms and presence
 
