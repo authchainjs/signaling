@@ -10,7 +10,7 @@ This repository contains the server and its runtime libraries. It does not requi
 
 ---
 
-## 1. Project Overview
+## Project Overview
 
 The server provides the infrastructure required to:
 
@@ -26,7 +26,7 @@ The server provides the infrastructure required to:
 
 The server does not create or store users' private identity keys. Client applications are responsible for generating and protecting those keys and for signing the challenges issued by the server.
 
-## 2. Main Features
+## Main Features
 
 ### Cryptographic Identity
 
@@ -73,7 +73,7 @@ The server does not create or store users' private identity keys. Client applica
 - Local presence updates.
 - Federated presence propagation.
 
-## 3. Architecture
+## Architecture
 
 The server is organized around a small HTTP and WebSocket entry point and independent internal libraries.
 
@@ -96,7 +96,7 @@ The server is organized around a small HTTP and WebSocket entry point and indepe
 
 The HTTP and WebSocket server uses the `ws` package. The runtime is implemented in Node.js and does not require a native Node WebRTC peer-connection package: WebRTC negotiation is relayed between connected clients.
 
-## 4. Requirements
+## Requirements
 
 - **Node.js:** version 20 or later.
 - **npm:** installed with Node.js.
@@ -106,7 +106,7 @@ The HTTP and WebSocket server uses the `ws` package. The runtime is implemented 
 
 The server uses the local filesystem for persistent state. A deployment environment with an ephemeral filesystem can lose its ledger, node credentials, and saved peer configuration when the instance is replaced or restarted.
 
-## 5. Installation and Startup
+## Installation and Startup
 
 Clone the repository:
 
@@ -161,7 +161,7 @@ For local development, the equivalent command is:
 npm run dev
 ```
 
-## 6. Configuration
+## Configuration
 
 Configuration is provided through environment variables. A `.env` file can be used because the server loads environment variables with `dotenv`.
 
@@ -214,7 +214,7 @@ The example values are placeholders, not usable secrets. Generate independent ra
 
 In production, federation requires secure WebSocket transport and disallows private peer addresses. Federation admission is based on the mutual cryptographic handshake; a pre-approved node ID is not required.
 
-## 7. Persistent Data
+## Persistent Data
 
 `DATA_DIR` selects the root directory for runtime data. Its default is `./data`. The server creates the required subdirectories when needed.
 
@@ -229,7 +229,7 @@ The configured data directory must be writable. Use persistent storage when the 
 
 Back up the ledger and security directory together. The encrypted private credentials can only be recovered with the same `CREDENTIAL_SECRET`. The same `FINGERPRINT` is also required to derive and verify the node's deterministic ECDSA key pair. Losing or changing either value can prevent the stored credentials from being used.
 
-## 8. HTTP API
+## HTTP API
 
 All endpoints return JSON. The server responds to CORS preflight requests with `OPTIONS`.
 
@@ -294,7 +294,7 @@ The `GET /api/peers` response contains:
 
 The bulk presence endpoint accepts a JSON body containing an `ids` array.
 
-## 9. WebSocket Protocol
+## WebSocket Protocol
 
 The WebSocket endpoint is:
 
@@ -335,7 +335,7 @@ Direct signaling messages include a `target` identity. The server derives the se
 
 The server relays WebRTC negotiation data; the peer-to-peer connection itself is established by the clients.
 
-## 10. Federation
+## Federation
 
 A node can establish federation connections through the comma-separated `BACKBONES` environment variable or the administrative `POST /api/peers` endpoint. Configured and saved peer URLs are loaded at startup. Outbound connections are retried automatically after disconnection. `PUBLIC_URL` supplies the node's advertised WebSocket URL when it is publicly reachable.
 
@@ -359,7 +359,7 @@ Federation also relays:
 - WebRTC signaling payloads addressed to users on another node.
 - Announced user presence changes.
 
-## 11. Security Model
+## Security Model
 
 The server applies several controls at different layers:
 
@@ -378,7 +378,7 @@ The server applies several controls at different layers:
 
 Deploy the server behind a correctly configured HTTPS/WSS reverse proxy when TLS is terminated outside the Node.js process. Set `TRUST_PROXY=true` only when the server is behind a trusted proxy that overwrites forwarding headers.
 
-## 12. Development and Validation
+## Development and Validation
 
 Check JavaScript syntax across the server and runtime libraries:
 
@@ -400,7 +400,7 @@ npm run dev
 
 The repository's runtime entry point is `index.js`. The `check` script validates JavaScript syntax across the server and library source files, and `npm test` executes the unit and integration suite in `test/suite.test.js`.
 
-## 13. Project Structure
+## Project Structure
 
 ```text
 signaling/
@@ -426,7 +426,7 @@ signaling/
 
 Runtime data directories such as `data/files/` and `data/security/` are created as needed and are not source-code directories.
 
-## 14. License
+## License
 
 MIT License
 
