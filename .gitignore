@@ -42,6 +42,7 @@ package-lock.json
 /.env
 *.env
 *.dev
+!/.env
 
 # Docker
 Dockerfile
