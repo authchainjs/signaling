@@ -1,4 +1,4 @@
-name: JavaScript Syntax Check
+name: JavaScript Checks
 
 on:
   push:
@@ -10,9 +10,11 @@ on:
   workflow_dispatch:
 
 jobs:
-  syntax:
-    name: Check JavaScript syntax
+  checks:
+    name: Syntax and test suite
     runs-on: ubuntu-latest
+    env:
+      DATA_DIR: ${{ runner.temp }}/authchainjs-test-data
 
     steps:
       - name: Checkout repository
@@ -23,7 +25,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Check JavaScript files
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Check JavaScript syntax
         shell: bash
         run: |
           set -e
@@ -40,3 +45,6 @@ jobs:
           done
 
           echo "All JavaScript files passed syntax checking."
+
+      - name: Run test suite
+        run: npm test
