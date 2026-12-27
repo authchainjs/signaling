@@ -22,6 +22,18 @@ function makeTempDir(prefix = 'authchain-test-') {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 }
 
+function createCredential(...args) {
+    const previousFingerprint = process.env.FINGERPRINT
+    process.env.FINGERPRINT = crypto.randomBytes(32).toString('hex')
+    const credential = createCredential(...args)
+    if (previousFingerprint === undefined) {
+        delete process.env.FINGERPRINT
+    } else {
+        process.env.FINGERPRINT = previousFingerprint
+    }
+    return credential
+}
+
 async function generateP256Identity() {
     const pair = await crypto.webcrypto.subtle.generateKey(
         { name: 'ECDSA', namedCurve: 'P-256' },
@@ -329,9 +341,9 @@ describe('Store atomic replace & Federation chunked sync', () => {
                 chainA.addBlock([kp.x, kp.y])
             }
 
-            const credA = new Credential(chainA, { securityDir: secA })
+            const credA = createCredential(chainA, { securityDir: secA })
             await new Promise(resolve => credA.once('done', resolve))
-            const credB = new Credential(chainB, { securityDir: secB })
+            const credB = createCredential(chainB, { securityDir: secB })
             await new Promise(resolve => credB.once('done', resolve))
 
             const guardA = new ConnectionGuard('', 900000)
@@ -473,7 +485,7 @@ describe('Store atomic replace & Federation chunked sync', () => {
                 kps.push(kp)
             }
 
-            const cred = new Credential(chain, { securityDir: sec })
+            const cred = createCredential(chain, { securityDir: sec })
             await new Promise(resolve => cred.once('done', resolve))
             const guard = new ConnectionGuard('', 900000)
             const ta = new TokenAccess('limits-secret')
@@ -638,7 +650,7 @@ describe('Store atomic replace & Federation chunked sync', () => {
             const prodTmpDir = makeTempDir('prod-tmp-')
             const prodChain = Blockchain({ path: prodTmpDir, level: 2 })
             const prodFedDir = makeTempDir('prod-sec-')
-            const prodCred = new Credential(prodChain, { securityDir: prodFedDir })
+            const prodCred = createCredential(prodChain, { securityDir: prodFedDir })
             await new Promise(resolve => prodCred.once('done', resolve))
             const prodFed = new Federation({
                 chain: prodChain,
@@ -677,12 +689,12 @@ describe('Store atomic replace & Federation chunked sync', () => {
                 chainA.addBlock([kp.x, kp.y])
             }
 
-            const credA = new Credential(chainA, { securityDir: secA })
+            const credA = createCredential(chainA, { securityDir: secA })
             await new Promise(resolve => credA.once('done', resolve))
             // Initialize credB on chainB BEFORE fork test, then also test a delta sync peer first:
             // First create userB on chainB (diverged fork block) to trigger full sync + fork reconciliation!
             const userBKp = await generateP256Identity()
-            const credB = new Credential(chainB, { securityDir: secB })
+            const credB = createCredential(chainB, { securityDir: secB })
             await new Promise(resolve => credB.once('done', resolve))
             chainB.addBlock([userBKp.x, userBKp.y])
 
@@ -835,10 +847,10 @@ describe('Store atomic replace & Federation chunked sync', () => {
         try {
             const cA = Blockchain({ path: dA, level: 2 })
             const cB = Blockchain({ path: dB, level: 2 })
-            const crA = new Credential(cA, { securityDir: sA })
+            const crA = createCredential(cA, { securityDir: sA })
             await new Promise(r => crA.once('done', r))
             cB.addBlock(cA.getLastBlock())
-            const crB = new Credential(cB, { securityDir: sB })
+            const crB = createCredential(cB, { securityDir: sB })
             await new Promise(r => crB.once('done', r))
             cA.addBlock(cB.getLastBlock())
 
