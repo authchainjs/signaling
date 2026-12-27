@@ -77,7 +77,251 @@ The server does not create or store users' private identity keys. Client applica
 
 The server is organized around a small HTTP and WebSocket entry point and independent internal libraries.
 
-[![Architecture diagram of authchainjs/signaling](https://gitdiagram.com/authchainjs/signaling/diagram.png)](https://gitdiagram.com/authchainjs/signaling?utm_source=readme&utm_medium=picture)
+### Runtime architecture
+
+The runtime is split into the process entry point, HTTP API, WebSocket signaling coordinator, and focused libraries. The diagram below follows the actual module boundaries and the main runtime dependencies.
+
+```mermaid
+flowchart TB
+    ENV["Environment variables"] --> ENTRY["index.js<br/>Process entry point"]
+    ENTRY --> DOTENV["dotenv configuration"]
+    ENTRY --> CRED["CredentialManager<br/>lib/credential"]
+    ENTRY --> HTTP["HTTP server<br/>node:http"]
+    ENTRY --> GUARD["ConnectionGuard<br/>lib/connectionguard"]
+    ENTRY --> TOKEN["TokenAccessHandler<br/>lib/tokenaccess"]
+    ENTRY --> LOG["Logger<br/>lib/logger"]
+
+    HTTP --> HTTPMOD["lib/server/http.js<br/>HTTP routing and JSON responses"]
+    HTTPMOD --> AUTH["AuthChallenge<br/>lib/authchallenge"]
+    HTTPMOD --> CHAIN["Blockchain<br/>lib/blockchain"]
+    HTTPMOD --> FED["FederationManager<br/>lib/federation"]
+    HTTPMOD --> GUARD
+    HTTPMOD --> TOKEN
+
+    CRED --> STORE["Store<br/>lib/store"]
+    CRED --> CRYPTO["WebCrypto<br/>lib/webcrypto"]
+    CRED --> CHAIN
+    CHAIN --> BLOCKSTORE["BlockStore<br/>lib/blockstore"]
+    CHAIN --> HASH["SHA256<br/>lib/sha256"]
+    CHAIN --> UTILS["Utilities<br/>lib/utils"]
+    BLOCKSTORE --> FILES[("DATA_DIR/files/ledger")]
+    STORE --> SECURITY[("DATA_DIR/security")]
+
+    CRED -- "done: credential, keys, chain" --> INIT["initializeSignaling()"]
+    INIT --> WS["WebSocketServer<br/>ws package"]
+    INIT --> SIGNAL["lib/server/signaling.js"]
+    SIGNAL --> AUTH
+    SIGNAL --> CHAIN
+    SIGNAL --> FED
+    SIGNAL --> GUARD
+    SIGNAL --> TOKEN
+
+    FED --> PEERWS["Federation WebSocket connections"]
+    PEERWS <--> REMOTE["Other AuthChainJS Signaling nodes"]
+    FED --> STORE
+    FED --> CHAIN
+    FED --> CRYPTO
+    FED --> AUTH
+    FED --> LOG
+
+    USER["Wallet / client application"] <-->|"HTTP API"| HTTP
+    USER <-->|"WebSocket /signaling"| WS
+
+    classDef entry fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef module fill:#dcfce7,stroke:#16a34a,color:#111827
+    classDef storage fill:#fef3c7,stroke:#d97706,color:#111827
+    class ENTRY,HTTP,INIT,WS entry
+    class CRED,GUARD,TOKEN,LOG,HTTPMOD,SIGNAL,AUTH,CHAIN,BLOCKSTORE,FED,STORE,CRYPTO,HASH,UTILS module
+    class FILES,SECURITY storage
+```
+
+### Startup and node initialization
+
+The process validates its required secrets before creating the HTTP listener. Credential initialization loads or creates the node identity, initializes the local ledger, and emits `done`. Only then is the WebSocket signaling layer initialized and the runtime marked ready.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Process as index.js
+    participant Env as Environment
+    participant Credential as CredentialManager
+    participant Store as Store / filesystem
+    participant Crypto as WebCrypto
+    participant Ledger as Blockchain / BlockStore
+    participant HTTP as HTTP server
+    participant Signaling as Signaling runtime
+    participant Federation as FederationManager
+
+    Process->>Env: Load dotenv configuration
+    Process->>Env: Validate FINGERPRINT and CREDENTIAL_SECRET
+    alt Missing or invalid secret
+        Env-->>Process: Invalid configuration
+        Process->>Process: Log fatal error and exit
+    else Secrets valid
+        Process->>Credential: Create CredentialManager
+        Process->>HTTP: Create HTTP server and handler
+        Process->>HTTP: Listen on HOST:PORT
+        Credential->>Store: Read persisted credential and security data
+        Credential->>Crypto: Derive / import node ECDSA P-256 keys
+        Credential->>Store: Decrypt or persist private credential material
+        Credential->>Ledger: Initialize local blockchain
+        Ledger->>Store: Read and validate ledger blocks
+        alt New node without an existing ledger identity
+            Credential->>Ledger: Register node public key
+            Ledger-->>Credential: Node identity block
+        else Existing node identity
+            Ledger-->>Credential: Existing node identity
+        end
+        Credential-->>Process: done(credential, fingerprint, keys, chain)
+        Process->>Signaling: initializeSignaling(...)
+        Signaling->>Federation: Create federation manager
+        Signaling->>Signaling: Attach WebSocket server to HTTP server
+        Signaling->>Federation: Start configured backbone connections
+        Signaling-->>Process: onReady(runtimeState)
+        Process->>Process: Set runtime ready
+    end
+```
+
+### Client identity registration and authentication
+
+User identity is represented by the P-256 public-key coordinates `x` and `y`. Registration proves possession of the private key and satisfies the configured Proof-of-Work challenge. Authentication uses a separate single-use challenge; successful verification produces a JWT that can be exchanged for a short-lived, single-use WebSocket ticket.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client as Wallet / client
+    participant HTTP as HTTP API
+    participant Auth as AuthChallenge
+    participant Chain as Blockchain
+    participant Token as TokenAccessHandler
+    participant WS as WebSocket signaling
+
+    Client->>HTTP: GET or POST /api/keys/challenge
+    HTTP->>Auth: createRegistrationChallenge()
+    Auth-->>Client: challengeId, salt, difficulty, expiration
+    Client->>Client: Compute Proof-of-Work and sign registration payload
+    Client->>HTTP: POST /api/keys {x, y, challengeId, nonce, signature}
+    HTTP->>Auth: registerPublicKey(...)
+    Auth->>Auth: Validate challenge, PoW and signature
+    Auth->>Chain: Add identity block if not already registered
+    Chain-->>Auth: Registration result
+    Auth-->>Client: Registration response
+
+    Client->>HTTP: POST /api/auth/challenge {x, y}
+    HTTP->>Auth: createChallenge(...)
+    Auth->>Chain: Find identity by public-key coordinates
+    Auth-->>Client: challengeId and challenge
+    Client->>Client: Sign challenge with private key
+    Client->>HTTP: POST /api/auth/verify {challengeId, signature}
+    HTTP->>Auth: verifyChallenge(...)
+    Auth->>Chain: Resolve registered public key
+    Auth-->>HTTP: Verified identity and JWT
+    HTTP-->>Client: Authentication result and JWT
+
+    opt Obtain a WebSocket ticket over HTTP
+        Client->>HTTP: POST /api/auth/ws-token (Bearer JWT)
+        HTTP->>Auth: Verify JWT and identity
+        HTTP->>Token: Generate single-use ticket
+        Token-->>Client: Short-lived WebSocket ticket
+    end
+    Client->>WS: Connect to /signaling with JWT or ticket
+    WS->>Auth: Validate token identity when applicable
+    WS-->>Client: WebSocket connection
+    Client->>WS: Authenticated signaling / presence actions
+```
+
+### Federation handshake and ledger synchronization
+
+Federation connections use WebSocket transport and the `authchainjs-peer-v1` protocol. Peers authenticate each other with ECDSA P-256 challenge-response signatures before exchanging ledger state or federated events. Incoming blocks and chains are validated before being stored.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Signaling node A
+    participant FA as FederationManager A
+    participant FB as FederationManager B
+    participant B as Signaling node B
+    participant LedgerA as Blockchain A
+    participant LedgerB as Blockchain B
+    participant StoreB as BlockStore B
+
+    FA->>FB: WebSocket connection
+    FA->>FB: peerHello (protocol, node ID, public key, challenge)
+    FB->>FB: Validate protocol, timestamp and peer public key
+    FB->>FB: Verify node ID matches public key
+    FB-->>FA: peerChallenge (challenge and signature context)
+    FA->>FA: Sign peer authentication payload
+    FA->>FB: peerAuth (identity, challenge response, signature)
+    FB->>FB: Verify ECDSA signature and challenge
+    FB->>B: Register authenticated inbound peer
+    FB-->>FA: peerWelcome (signed response, ledger summary, peers)
+    FA->>FA: Verify welcome signature and peer identity
+    FA->>A: Register authenticated outbound peer
+
+    FA->>LedgerA: Read local chain length and last hash
+    FB->>LedgerB: Read local chain length and last hash
+    alt Node A needs blocks from node B
+        FA->>FB: peerSyncRequest (known length / hash)
+        FB->>LedgerB: Read requested full or incremental block range
+        FB-->>FA: peerChainSync (blocks, range, hasMore)
+        FA->>FA: Validate block format, chain linkage and X/Y uniqueness
+        FA->>LedgerA: Append valid delta or replace with valid chain
+    else Node B needs blocks from node A
+        FB->>FA: peerSyncRequest (known length / hash)
+        FA->>LedgerA: Read requested block range
+        FA-->>FB: peerChainSync (blocks, range, hasMore)
+        FB->>FB: Validate received blocks and chain
+        FB->>LedgerB: Append valid delta or replace with valid chain
+        LedgerB->>StoreB: Persist accepted blocks
+    else Ledgers are already synchronized
+        FA-->>FB: No block transfer required
+    end
+
+    opt New local identity block
+        LedgerA-->>FA: New block accepted
+        FA-->>FB: peerNewBlock
+        FB->>LedgerB: Validate and append block
+        LedgerB->>StoreB: Persist block
+    end
+
+    opt Federated application events
+        A->>FA: Room, signaling or presence event
+        FA-->>FB: Federated event with hop tracking
+        FB->>B: Deliver event to local clients
+    end
+```
+
+### User signaling and federated event routing
+
+The signaling coordinator separates authenticated user sockets from authenticated peer sockets. User messages are handled locally when possible; messages for identities hosted by another node are forwarded through the federation manager. Room and presence changes are propagated to connected peers.
+
+```mermaid
+flowchart TD
+    CLIENT["Authenticated client socket"] --> COORD["lib/server/signaling.js<br/>WebSocket message coordinator"]
+    COORD --> CLASSIFY{"Message type"}
+    CLASSIFY -->|Authentication / presence| USEROPS["AuthChallenge and local presence state"]
+    CLASSIFY -->|Direct WebRTC signaling| TARGET{"Target connected locally?"}
+    TARGET -->|Yes| LOCAL["Deliver to local authenticated socket"]
+    TARGET -->|No| FEDROUTE["FederationManager relay"]
+    CLASSIFY -->|Room create / leave| ROOM["Update local room registry"]
+    CLASSIFY -->|Peer protocol message| PEER["FederationManager.handlePeerMessage()"]
+
+    FEDROUTE --> PEERCONN["Authenticated peer WebSocket"]
+    PEERCONN --> REMOTE["Remote Signaling node"]
+    REMOTE --> REMOTEUSER["Destination client socket"]
+
+    ROOM --> ROOMSYNC["Federated room event"]
+    USEROPS --> PRESENCE["Presence state change"]
+    ROOMSYNC --> PEERCONN
+    PRESENCE --> PEERCONN
+
+    PEER --> VALIDATE["Validate peer state, rate and message"]
+    VALIDATE --> SYNC{"Peer event"}
+    SYNC -->|Chain sync / new block| LEDGER["Blockchain validation and persistence"]
+    SYNC -->|Room / signaling / presence| DELIVER["Update remote state and local clients"]
+```
+
+The diagrams describe the current source-code boundaries and protocol paths. They do not imply that media is relayed by the server: WebRTC session descriptions and ICE candidates are signaled through AuthChainJS, while the peer-to-peer media/data connection is established by the clients.
 
 | Component | Responsibility |
 | --- | --- |
