@@ -6,6 +6,21 @@
 
 require('dotenv').config()
 
+const REQUIRED_SECRET_PATTERN = /^[0-9a-fA-F]{64}$/
+const REQUIRED_SECRET_NAMES = ['FINGERPRINT', 'CREDENTIAL_SECRET']
+const invalidSecrets = REQUIRED_SECRET_NAMES.filter(name =>
+    typeof process.env[name] !== 'string' || !REQUIRED_SECRET_PATTERN.test(process.env[name])
+)
+
+if (invalidSecrets.length > 0) {
+    invalidSecrets.forEach(name => {
+        console.error(
+            `[FATAL] Missing or invalid environment variable "${name}". Expected exactly 64 hexadecimal characters (32 bytes).`
+        )
+    })
+    process.exit(1)
+}
+
 const crypto = require('node:crypto')
 const http = require('node:http')
 
