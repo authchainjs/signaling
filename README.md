@@ -153,7 +153,7 @@ Both health routes return the same JSON status object. Its current fields are:
 }
 ```
 
-`nodeId` and `chainBlockId` are `null` until the node credentials are ready. The counts reflect the current ledger, authenticated federation connections, and active signaling rooms.
+`nodeId` is the stable node identifier derived from the node's P-256 public key. `chainBlockId` is the hash of the ledger block containing that node public key. Both are `null` until credential initialization completes. `blockLength` is the number of stored ledger blocks, excluding the genesis block. `lastBlockHash` is the hash at the current end of the local ledger. `peersConnected` counts authenticated inbound and outbound federation connections. `roomsCount` is the number of active local and federated signaling rooms. `ready` indicates that credential and ledger initialization has completed; `status`, `service`, and `version` identify the service response, and `websocketPath` identifies the WebSocket endpoint.
 
 For local development, the equivalent command is:
 
@@ -179,8 +179,8 @@ Configuration is provided through environment variables. A `.env` file can be us
 | `HANDSHAKE_TIMEOUT_MS` | `15000` | WebSocket authentication and peer-handshake timeout in milliseconds. |
 | `REGISTER_POW_DIFFICULTY` | `4` | Registration Proof-of-Work difficulty. The effective value is limited to the range 0–8. |
 | `REGISTER_RATE_LIMIT` | `30` | Registration request limit per IP within a rolling minute. |
-| `CREDENTIAL_SECRET` | — | Secret used to encrypt the node's private credentials at rest. Required in production unless `FINGERPRINT` is provided. |
-| `FINGERPRINT` | generated | Node fingerprint; also used as the at-rest encryption secret when `CREDENTIAL_SECRET` is not set. Use a stable value to preserve access to encrypted credentials. |
+| `FINGERPRINT` | required | Exactly 64 hexadecimal characters (32 bytes). Used as the deterministic seed for the node's ECDSA P-256 key pair. It must remain unchanged to reproduce the same node identity. |
+| `CREDENTIAL_SECRET` | required | Exactly 64 hexadecimal characters (32 bytes). Independently encrypts the node's private credential material at rest. It is not derived from or interchangeable with `FINGERPRINT`. |
 | `BACKBONES` | — | Comma-separated WebSocket URLs of federation nodes to connect to. |
 | `ALLOWED_PEER_IDS` | — | Comma-separated node identity IDs exposed by the administrative peer-authorization registry. This list does not gate federation admission. |
 | `REQUIRE_TLS_PEERS` | `false` outside production | Require secure WebSocket URLs for federation peers. Production always requires TLS. |
@@ -194,38 +194,39 @@ Configuration is provided through environment variables. A `.env` file can be us
 
 ### Production configuration
 
-At minimum, configure stable secrets and the public node URL:
+At minimum, provide the two required 32-byte hexadecimal values and configure the public endpoint when the node must advertise an address to other nodes:
 
 ```env
 NODE_ENV=production
 PORT=3000
 HOST=0.0.0.0
-PUBLIC_URL=wss://signaling.example.com
+FINGERPRINT=64-character-hexadecimal-value
+CREDENTIAL_SECRET=a-different-64-character-hexadecimal-value
+PUBLIC_URL=wss://signaling.example.com/signaling
 TOKEN_SECRET=replace-with-a-long-random-secret
-CREDENTIAL_SECRET=replace-with-a-different-long-random-secret
 ADMIN_TOKEN=replace-with-an-administrative-token
 ALLOW_ORIGIN=https://your-application.example.com
 BACKBONES=wss://another-node.example.com/signaling
 ```
 
-Use actual deployment URLs and independently generated secret values. Do not commit production secrets to the repository.
+The example values are placeholders, not usable secrets. Generate independent random values for `FINGERPRINT` and `CREDENTIAL_SECRET`, keep them stable for the lifetime of the node, and do not commit them to source control. Each node in a federation must have its own pair of values.
 
-In production, federation requires TLS and disallows private peer addresses. Federation admission is based on the mutual cryptographic peer handshake; a pre-approved node ID is not required.
+In production, federation requires secure WebSocket transport and disallows private peer addresses. Federation admission is based on the mutual cryptographic handshake; a pre-approved node ID is not required.
 
 ## 7. Persistent Data
 
+`DATA_DIR` selects the root directory for runtime data. Its default is `./data`. The server creates the required subdirectories when needed.
 
-| Path | Contents |
+| Path relative to `DATA_DIR` | Contents |
 | --- | --- |
-| `./data/files/ledger/` | Blockchain ledger blocks. The actual root is `./data/files/ledger/`. |
-| `../data/security/credential.json` | Encrypted node credential material and node identity metadata. The actual root is `../data/security/`. |
-| `./data/security/.credential-key` | Locally generated development encryption secret when neither `CREDENTIAL_SECRET` nor `FINGERPRINT` is supplied. |
-| `./data/security/peers.json` | Persisted federation peer URLs. |
-| `./data/security/authorized-peers.json` | Persisted administrative peer-authorization records. These records do not gate federation admission. |
+| `files/ledger/` | Blockchain ledger blocks. |
+| `security/credential.json` | Encrypted node credential material and node identity metadata. |
+| `security/peers.json` | Persisted federation peer URLs. |
+| `security/authorized-peers.json` | Persisted administrative peer-authorization records. These records do not gate federation admission. |
 
-These directories are created by the server when required. They must remain writable and persistent across deployments.
+The configured data directory must be writable. Use persistent storage when the node is expected to retain its ledger, credentials, and saved peer configuration across restarts or instance replacement. If the directory is ephemeral or is discarded, the node can lose its local ledger and stored state.
 
-Back up the ledger and the security directory together. The encrypted node credentials depend on the configured at-rest secret; losing that secret can make the stored private credentials unusable. In production, provide `CREDENTIAL_SECRET` or a stable `FINGERPRINT` through the deployment environment.
+Back up the ledger and security directory together. The encrypted private credentials can only be recovered with the same `CREDENTIAL_SECRET`. The same `FINGERPRINT` is also required to derive and verify the node's deterministic ECDSA key pair. Losing or changing either value can prevent the stored credentials from being used.
 
 ## 8. HTTP API
 
@@ -259,7 +260,7 @@ The authentication challenge request identifies the registered identity using th
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/api/peers` | Return inbound and outbound federation peer status. |
+| `GET` | `/api/peers` | Return the local node's federation configuration, ledger summary, authorized-peer registry, and inbound/outbound peer connection status. |
 | `POST` | `/api/peers` | Validate and initiate a connection to a federation peer. |
 | `POST` | `/api/peers/authorize` | Authorize one or more peer node IDs. |
 | `POST` | `/api/peers/revoke` | Revoke authorization for a peer node ID. |
@@ -326,17 +327,27 @@ The server relays WebRTC negotiation data; the peer-to-peer connection itself is
 
 ## 10. Federation
 
-A node can connect to other Signaling nodes using the `BACKBONES` environment variable or the administrative `POST /api/peers` endpoint.
+A node can establish federation connections through the comma-separated `BACKBONES` environment variable or the administrative `POST /api/peers` endpoint. Configured and saved peer URLs are loaded at startup. Outbound connections are retried automatically after disconnection. `PUBLIC_URL` supplies the node's advertised WebSocket URL when it is publicly reachable.
 
-Federation connections use the `authchainjs-peer-v1` protocol and mutually authenticate nodes cryptographically. A successful cryptographic peer handshake is sufficient for federation admission; peers do not need to be pre-approved by node ID. The administrative authorization endpoints remain available to manage the separate authorization registry, but that registry is not an admission requirement. Connected peers exchange node and ledger state, synchronize missing blocks, and propagate new blocks.
+Federation uses the `authchainjs-peer-v1` protocol. Nodes authenticate each other using ECDSA P-256 challenge-response signatures. The peer's node identifier is checked against its public key. A successful cryptographic handshake is sufficient for federation admission; the administrative authorized-peer registry and `ALLOWED_PEER_IDS` do not gate admission.
+
+### Peer discovery
+
+`ALLOW_PEER_DISCOVERY` controls whether a node accepts and dials peer URLs announced by other authenticated peers. It defaults to enabled outside production and disabled in production. Explicitly configured `BACKBONES` remain the way to seed known federation connections. Peer URLs are validated before use. Production federation requires secure WebSocket transport and rejects private-network peer addresses.
+
+### Ledger synchronization
+
+During the authenticated handshake, peers exchange their ledger length and last-block hash. The federation manager uses this information to determine whether synchronization should be requested. Ledger replication supports complete, chunked transfers and incremental synchronization; received blocks are validated against the ledger rules before being accepted. New locally registered identity blocks are broadcast to authenticated peers.
+
+When a valid incoming chain replaces the local chain, the node rebuilds its ledger indexes. The credential manager then checks that the local node's public key is present and registers it again if it is absent. Synchronization depends on an authenticated peer being reachable; this protocol description does not imply that a node can recover data while all peers are unavailable.
+
+### Federated events
 
 Federation also relays:
 
 - Signaling room creation and removal.
 - WebRTC signaling payloads addressed to users on another node.
 - Announced user presence changes.
-
-Peer URLs are validated before connection. Production federation requires secure WebSocket transport and rejects private-network peer addresses.
 
 ## 11. Security Model
 
@@ -347,7 +358,7 @@ The server applies several controls at different layers:
 - User authentication signatures are verified against public keys in the blockchain.
 - Private identity keys are not transmitted to the server.
 - Node private credentials are encrypted before being persisted.
-- Production startup requires an at-rest credential secret.
+- Startup requires valid `FINGERPRINT` and `CREDENTIAL_SECRET` values. The former seeds the node's deterministic ECDSA key pair; the latter encrypts private credential material at rest.
 - Administrative peer-management routes require a bearer token.
 - WebSocket connections can be restricted by origin.
 - Unauthenticated sockets are subject to handshake timeouts and connection controls.
