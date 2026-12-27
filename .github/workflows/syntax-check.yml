@@ -13,8 +13,6 @@ jobs:
   checks:
     name: Syntax and test suite
     runs-on: ubuntu-latest
-    env:
-      DATA_DIR: ${{ runner.temp }}/authchainjs-test-data
 
     steps:
       - name: Checkout repository
@@ -47,4 +45,6 @@ jobs:
           echo "All JavaScript files passed syntax checking."
 
       - name: Run test suite
+        env:
+          DATA_DIR: ${{ runner.temp }}/authchainjs-test-data
         run: npm test
