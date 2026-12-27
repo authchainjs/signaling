@@ -25,7 +25,7 @@ function makeTempDir(prefix = 'authchain-test-') {
 function createCredential(...args) {
     const previousFingerprint = process.env.FINGERPRINT
     process.env.FINGERPRINT = crypto.randomBytes(32).toString('hex')
-    const credential = createCredential(...args)
+    const credential = new Credential(...args)
     if (previousFingerprint === undefined) {
         delete process.env.FINGERPRINT
     } else {
